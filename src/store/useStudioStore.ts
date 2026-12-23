@@ -87,7 +87,7 @@ export interface AiProgressState {
 
 interface StudioState {
   initialized: boolean;
-  view: 'dashboard' | 'workspace';
+  view: 'bridge' | 'dashboard' | 'workspace';
   projects: Project[];
   activeProject: Project | null;
   selectedLayerId: string | null;
@@ -129,6 +129,7 @@ interface StudioState {
   dismissToast: (id: string) => void;
 
   // Navigation & Projects
+  goToBridge: () => Promise<void>;
   goToDashboard: () => Promise<void>;
   openProject: (projectId: string) => Promise<void>;
   createProjectFromImageFile: (file: File) => Promise<Project | null>;
@@ -326,7 +327,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
 
   return {
     initialized: false,
-    view: 'dashboard',
+    view: 'bridge',
     projects: [],
     activeProject: null,
     selectedLayerId: null,
@@ -392,6 +393,21 @@ export const useStudioStore = create<StudioState>((set, get) => {
 
     dismissToast: (id) => {
       set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));
+    },
+
+    goToBridge: async () => {
+      const current = get().activeProject;
+      if (current) {
+        await saveProjectToDb({ ...current, updatedAt: Date.now() });
+      }
+      const projects = await listProjectsFromDb();
+      set({
+        view: 'bridge',
+        projects,
+        toolMode: 'select',
+        editingTextLayerId: null,
+        mobileSheet: null,
+      });
     },
 
     goToDashboard: async () => {

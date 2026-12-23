@@ -4,6 +4,7 @@ import React, { useEffect } from 'react';
 import { CheckCircle2, Info, Loader2, X, AlertTriangle } from 'lucide-react';
 import { I18nProvider, useTranslation } from '@/i18n';
 import { useStudioStore } from '@/store/useStudioStore';
+import { CanvaBridgeHome } from './bridge/CanvaBridgeHome';
 import { ProjectsDashboard } from './dashboard/ProjectsDashboard';
 import { StudioWorkspace } from './workspace/StudioWorkspace';
 import { ExportModal } from './modals/ExportModal';
@@ -58,8 +59,10 @@ function StudioShell() {
     <>
       {view === 'workspace' && activeProject ? (
         <StudioWorkspace />
-      ) : (
+      ) : view === 'dashboard' ? (
         <ProjectsDashboard />
+      ) : (
+        <CanvaBridgeHome />
       )}
 
       {/* Global Modals wrapped in isolated Error Boundaries */}
