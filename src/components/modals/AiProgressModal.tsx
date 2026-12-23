@@ -4,11 +4,13 @@ import React from 'react';
 import {
   AlertCircle,
   CheckCircle2,
+  Cpu,
   Loader2,
   Scissors,
   Settings,
   Sparkles,
   X,
+  Zap,
 } from 'lucide-react';
 import { useStudioStore } from '@/store/useStudioStore';
 import { useTranslation } from '@/i18n';
@@ -19,30 +21,46 @@ export function AiProgressModal() {
   const closeAiProgress = useStudioStore((s) => s.closeAiProgress);
   const setToolMode = useStudioStore((s) => s.setToolMode);
   const setSettingsModalOpen = useStudioStore((s) => s.setSettingsModalOpen);
+  const runLocalAutoDecomposeAction = useStudioStore((s) => s.runLocalAutoDecomposeAction);
 
   if (!aiProgress.open) return null;
 
+  const isLocal = aiProgress.mode === 'local';
   const isError = aiProgress.step === 'error';
   const isDone = aiProgress.step === 'done';
 
   const stepLabel =
     aiProgress.step === 'analyze'
-      ? t.ai.progress.stepAnalyze
+      ? isLocal
+        ? t.ai.progress.localStepAnalyze
+        : t.ai.progress.stepAnalyze
       : aiProgress.step === 'inpaint'
-        ? t.ai.progress.stepInpaint
+        ? isLocal
+          ? t.ai.progress.localStepInpaint
+          : t.ai.progress.stepInpaint
         : aiProgress.step === 'assemble'
-          ? t.ai.progress.stepAssemble
+          ? isLocal
+            ? t.ai.progress.localStepAssemble
+            : t.ai.progress.stepAssemble
           : aiProgress.step === 'restyle'
             ? t.ai.progress.stepRestyle
             : aiProgress.step === 'done'
-              ? t.ai.progress.stepDone
+              ? isLocal
+                ? t.ai.progress.localDone
+                : t.ai.progress.stepDone
               : aiProgress.errorMessage || t.ai.progress.fallbackDesc;
 
-  const steps = [
-    { id: 'analyze', label: t.ai.progress.stepAnalyze },
-    { id: 'inpaint', label: t.ai.progress.stepInpaint },
-    { id: 'assemble', label: t.ai.progress.stepAssemble },
-  ] as const;
+  const steps = isLocal
+    ? ([
+        { id: 'analyze', label: t.ai.progress.localStepAnalyze },
+        { id: 'inpaint', label: t.ai.progress.localStepInpaint },
+        { id: 'assemble', label: t.ai.progress.localStepAssemble },
+      ] as const)
+    : ([
+        { id: 'analyze', label: t.ai.progress.stepAnalyze },
+        { id: 'inpaint', label: t.ai.progress.stepInpaint },
+        { id: 'assemble', label: t.ai.progress.stepAssemble },
+      ] as const);
 
   const activeOrder =
     aiProgress.step === 'analyze'
@@ -66,19 +84,27 @@ export function AiProgressModal() {
                   ? 'bg-amber-500/15 text-amber-400'
                   : isDone
                     ? 'bg-emerald-500/15 text-emerald-400'
-                    : 'bg-indigo-500/15 text-indigo-400'
+                    : isLocal
+                      ? 'bg-emerald-500/15 text-emerald-400'
+                      : 'bg-indigo-500/15 text-indigo-400'
               }`}
             >
               {isError ? (
                 <AlertCircle className="h-6 w-6" />
               ) : isDone ? (
                 <CheckCircle2 className="h-6 w-6" />
+              ) : isLocal ? (
+                <Cpu className="h-6 w-6 animate-pulse" />
               ) : (
                 <Sparkles className="h-6 w-6 animate-pulse" />
               )}
             </div>
             <h3 className="studio-heading text-base font-bold text-white">
-              {isError ? t.ai.progress.fallbackTitle : t.ai.progress.title}
+              {isError
+                ? t.ai.progress.fallbackTitle
+                : isLocal
+                  ? t.ai.progress.localTitle
+                  : t.ai.progress.title}
             </h3>
           </div>
           {(isError || isDone) && (
@@ -107,14 +133,20 @@ export function AiProgressModal() {
                     completed
                       ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200'
                       : current
-                        ? 'border-indigo-500/50 bg-indigo-500/15 text-white'
+                        ? isLocal
+                          ? 'border-emerald-500/50 bg-emerald-500/15 text-white'
+                          : 'border-indigo-500/50 bg-indigo-500/15 text-white'
                         : 'border-slate-800 bg-[#10141c] text-slate-500'
                   }`}
                 >
                   {completed ? (
                     <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
                   ) : current ? (
-                    <Loader2 className="h-4 w-4 shrink-0 animate-spin text-indigo-400" />
+                    <Loader2
+                      className={`h-4 w-4 shrink-0 animate-spin ${
+                        isLocal ? 'text-emerald-400' : 'text-indigo-400'
+                      }`}
+                    />
                   ) : (
                     <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-slate-700" />
                   )}
@@ -134,6 +166,17 @@ export function AiProgressModal() {
 
         {isError && (
           <div className="mt-5 flex flex-col gap-2.5">
+            <button
+              type="button"
+              onClick={() => {
+                closeAiProgress();
+                void runLocalAutoDecomposeAction();
+              }}
+              className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 py-2.5 text-sm font-bold text-slate-950 hover:bg-emerald-400"
+            >
+              <Zap className="h-4 w-4" />
+              {t.ai.localAutoTitle}
+            </button>
             <button
               type="button"
               onClick={() => {

@@ -343,7 +343,7 @@ export function renderColorZoneCanvas(
 /**
  * Edge-sampled directional backdrop fill for cleanly patching removed text or lifted objects.
  */
-function applyEdgeSampledPatch(
+export function applyEdgeSampledPatch(
   ctx: CanvasRenderingContext2D,
   width: number,
   height: number,

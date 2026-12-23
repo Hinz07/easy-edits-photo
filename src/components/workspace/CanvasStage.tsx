@@ -11,7 +11,7 @@ import {
   Transformer,
 } from 'react-konva';
 import type Konva from 'konva';
-import { Check, Pipette, Scissors, Type, X } from 'lucide-react';
+import { Check, Pipette, Scissors, Type, X, Zap } from 'lucide-react';
 import { useStudioStore } from '@/store/useStudioStore';
 import { useTranslation } from '@/i18n';
 import { LayerNode } from './LayerNode';
@@ -59,6 +59,7 @@ export function CanvasStage() {
   const deleteLayer = useStudioStore((s) => s.deleteLayer);
   const applyManualRegionExtract = useStudioStore((s) => s.applyManualRegionExtract);
   const applyCoverAndReplaceText = useStudioStore((s) => s.applyCoverAndReplaceText);
+  const runLocalAutoDecomposeAction = useStudioStore((s) => s.runLocalAutoDecomposeAction);
   const pushToast = useStudioStore((s) => s.pushToast);
 
   const containerRef = useRef<HTMLDivElement>(null);
@@ -607,6 +608,22 @@ export function CanvasStage() {
             : 'cursor-default'
       }`}
     >
+      {/* One-Tap Floating Auto-Split Pill when a freshly uploaded flat single-layer image is open */}
+      {!toolBannerText &&
+        project.layers.length === 1 &&
+        project.layers[0].type === 'background' && (
+          <div className="pointer-events-auto absolute left-1/2 top-3 z-20 -translate-x-1/2">
+            <button
+              type="button"
+              onClick={() => void runLocalAutoDecomposeAction()}
+              className="inline-flex min-h-[44px] items-center gap-2 whitespace-nowrap rounded-full border border-emerald-400/70 bg-emerald-500 px-5 py-2 text-xs font-bold text-slate-950 shadow-xl shadow-emerald-950/50 transition hover:bg-emerald-400 active:scale-[0.98] sm:text-sm"
+            >
+              <Zap className="h-4 w-4 shrink-0" />
+              <span>{t.ai.quickBannerCta}</span>
+            </button>
+          </div>
+        )}
+
       {/* Active Special Tool Floating Banner */}
       {toolBannerText && (
         <div className="pointer-events-auto absolute left-1/2 top-3 z-20 flex max-w-[92%] -translate-x-1/2 items-center gap-2.5 rounded-2xl border border-amber-500/50 bg-[#141923]/95 px-4 py-2 text-xs font-medium text-amber-100 shadow-xl backdrop-blur-md">

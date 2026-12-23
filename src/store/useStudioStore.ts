@@ -43,6 +43,10 @@ import {
   patchRegionsOnImage,
   type RegionExtractInput,
 } from '@/lib/imageProcessor';
+import {
+  runLocalAutoDecompose,
+  type LocalDecomposeSensitivity,
+} from '@/lib/localAutoDecompose';
 import { createDemoProjectInDb } from '@/lib/demoProject';
 import { getAIProvider } from '@/lib/aiProvider';
 import { AnalyzeResponseSchema, ImageEditResponseSchema, type AnalyzeResponse } from '@/types/ai';
@@ -71,6 +75,7 @@ export interface ToastItem {
 
 export interface AiProgressState {
   open: boolean;
+  mode?: 'ai' | 'local';
   step: 'analyze' | 'inpaint' | 'assemble' | 'restyle' | 'done' | 'error';
   detailMessage?: string;
   errorMessage?: string;
@@ -95,6 +100,7 @@ interface StudioState {
   toolMode: CanvasToolMode;
   extractFeather: number;
   extractTolerance: number;
+  localDecomposeSensitivity: LocalDecomposeSensitivity;
   activeSwapIdForEyedropper: string | null;
 
   inspectorTab: DesktopInspectorTab;
@@ -141,6 +147,7 @@ interface StudioState {
   setToolMode: (mode: CanvasToolMode) => void;
   setExtractFeather: (val: number) => void;
   setExtractTolerance: (val: number) => void;
+  setLocalDecomposeSensitivity: (val: LocalDecomposeSensitivity) => void;
   startEyedropperForSwap: (swapId: string) => void;
   setInspectorTab: (tab: DesktopInspectorTab) => void;
   setMobileSheet: (sheet: MobileSheetTab) => void;
@@ -192,6 +199,8 @@ interface StudioState {
   // Dual-Engine Operations
   applyManualRegionExtract: (input: RegionExtractInput) => Promise<boolean>;
   applyCoverAndReplaceText: (rect: { x: number; y: number; width: number; height: number }) => Promise<boolean>;
+  replaceImageLayerWithEditableText: (layerId: string) => void;
+  runLocalAutoDecomposeAction: (sensitivityOverride?: LocalDecomposeSensitivity) => Promise<void>;
   runAiAutoDecompose: () => Promise<void>;
   runAiRestyleSelectedLayer: (prompt: string, preserveGeometry: boolean) => Promise<void>;
 }
@@ -323,6 +332,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
     toolMode: 'select',
     extractFeather: 3,
     extractTolerance: 36,
+    localDecomposeSensitivity: 'balanced',
     activeSwapIdForEyedropper: null,
 
     inspectorTab: 'layout',
@@ -749,6 +759,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
       }),
     setExtractFeather: (val) => set({ extractFeather: val }),
     setExtractTolerance: (val) => set({ extractTolerance: val }),
+    setLocalDecomposeSensitivity: (val) => set({ localDecomposeSensitivity: val }),
     startEyedropperForSwap: (swapId) =>
       set({ toolMode: 'eyedropper-swap', activeSwapIdForEyedropper: swapId }),
     setInspectorTab: (tab) => set({ inspectorTab: tab }),
@@ -1381,6 +1392,274 @@ export const useStudioStore = create<StudioState>((set, get) => {
       return true;
     },
 
+    replaceImageLayerWithEditableText: (layerId) => {
+      const project = get().activeProject;
+      if (!project) return;
+      const target = project.layers.find((l) => l.id === layerId);
+      if (!target || (target.type !== 'image' && target.type !== 'background')) return;
+
+      const dict = getDict(get().settings.language);
+      const newTextId = generateId('layer');
+      const estFontSize = Math.max(18, Math.min(120, Math.round(target.height * 0.52)));
+      const textLayer: TextLayer = {
+        id: newTextId,
+        name: dict.layers.defaultNames.newText,
+        type: 'text',
+        visible: true,
+        locked: false,
+        opacity: 1,
+        blendMode: 'source-over',
+        x: Math.round(target.x),
+        y: Math.round(target.y),
+        width: Math.max(120, Math.round(target.width)),
+        height: Math.max(52, Math.round(target.height)),
+        rotation: target.rotation || 0,
+        scaleX: 1,
+        scaleY: 1,
+        zIndex: project.layers.length,
+        text: get().settings.language === 'th' ? 'พิมพ์ข้อความใหม่ที่นี่' : 'Type new text here',
+        fontFamily: 'Prompt',
+        fontSize: estFontSize,
+        fontWeight: '700',
+        fontStyle: 'normal',
+        fill: '#FFFFFF',
+        align: 'left',
+        letterSpacing: 0,
+        lineHeight: 1.5,
+        strokeColor: '#000000',
+        strokeWidth: 0,
+        shadowEnabled: true,
+        shadowColor: 'rgba(0,0,0,0.45)',
+        shadowBlur: 8,
+        shadowOffsetX: 0,
+        shadowOffsetY: 2,
+        badgeEnabled: false,
+        badgeColor: '#000000',
+        badgeOpacity: 0.75,
+        badgePaddingX: 16,
+        badgePaddingY: 8,
+        badgeRadius: 12,
+      };
+
+      get().mutateActiveProject((p) => ({
+        ...p,
+        layers: normalizeZIndices([
+          ...p.layers.map((l) => (l.id === layerId ? { ...l, visible: false } : l)),
+          textLayer,
+        ]),
+      }));
+
+      set({
+        selectedLayerId: newTextId,
+        editingTextLayerId: newTextId,
+        inspectorTab: 'typography',
+      });
+      get().pushToast(dict.toast.textReplaced, 'success');
+    },
+
+    runLocalAutoDecomposeAction: async (sensitivityOverride) => {
+      const project = get().activeProject;
+      if (!project) return;
+      const { settings } = get();
+      const dict = getDict(settings.language);
+      const sensitivity = sensitivityOverride ?? get().localDecomposeSensitivity;
+
+      const baseLayer = project.layers.find(
+        (l): l is ImageLayer => l.type === 'background' || l.type === 'image'
+      );
+      const sourceAssetId = project.sourceAssetId || baseLayer?.assetId;
+      if (!sourceAssetId) {
+        get().pushToast(dict.errors.noSourceImage, 'warning');
+        return;
+      }
+
+      const assetRecord = await getAssetFromDb(sourceAssetId);
+      if (!assetRecord) {
+        get().pushToast(dict.errors.noSourceImage, 'warning');
+        return;
+      }
+
+      set({ aiProgress: { open: true, mode: 'local', step: 'analyze' } });
+
+      try {
+        const sourceImg = await loadImageFromBlob(assetRecord.blob);
+        const result = await runLocalAutoDecompose(sourceImg, sensitivity, (stage) => {
+          set({ aiProgress: { open: true, mode: 'local', step: stage } });
+        });
+
+        if (result.elements.length === 0) {
+          set({ aiProgress: { open: false, mode: 'local', step: 'done' } });
+          get().pushToast(dict.toast.localDecomposeEmpty, 'warning');
+          return;
+        }
+
+        const now = Date.now();
+        const cleanBgAssetId = generateId('asset');
+        await saveAssetToDb({
+          id: cleanBgAssetId,
+          projectId: project.id,
+          mimeType: 'image/png',
+          width: sourceImg.naturalWidth,
+          height: sourceImg.naturalHeight,
+          blob: result.cleanBackgroundBlob,
+          createdAt: now,
+        });
+
+        const scaleToCanvasX = project.width / Math.max(1, sourceImg.naturalWidth);
+        const scaleToCanvasY = project.height / Math.max(1, sourceImg.naturalHeight);
+
+        const cleanBgLayer: ImageLayer = {
+          id: generateId('layer'),
+          name: dict.layers.defaultNames.autoCleanBg,
+          type: 'background',
+          visible: true,
+          locked: false,
+          opacity: 1,
+          blendMode: 'source-over',
+          x: 0,
+          y: 0,
+          width: project.width,
+          height: project.height,
+          rotation: 0,
+          scaleX: 1,
+          scaleY: 1,
+          zIndex: 0,
+          assetId: cleanBgAssetId,
+          naturalWidth: sourceImg.naturalWidth,
+          naturalHeight: sourceImg.naturalHeight,
+          adjustments: createDefaultAdjustments(),
+        };
+
+        const zoneLayer: ColorZoneLayer = {
+          id: generateId('layer'),
+          name: dict.layers.defaultNames.colorZone,
+          type: 'color-zone',
+          visible: true,
+          locked: false,
+          opacity: 0.25,
+          blendMode: 'soft-light',
+          x: 0,
+          y: 0,
+          width: project.width,
+          height: project.height,
+          rotation: 0,
+          scaleX: 1,
+          scaleY: 1,
+          zIndex: 1,
+          points: [
+            {
+              id: generateId('zone'),
+              label: dict.zones.positions['top-left'],
+              presetPosition: 'top-left',
+              nx: 0.12,
+              ny: 0.12,
+              radius: 0.68,
+              color: result.cornerColors.topLeft,
+              intensity: 0.35,
+              temperature: 12,
+              enabled: true,
+            },
+            {
+              id: generateId('zone'),
+              label: dict.zones.positions['bottom-right'],
+              presetPosition: 'bottom-right',
+              nx: 0.88,
+              ny: 0.88,
+              radius: 0.68,
+              color: result.cornerColors.bottomRight,
+              intensity: 0.3,
+              temperature: -12,
+              enabled: true,
+            },
+          ],
+        };
+
+        let objIdx = 0;
+        let textIdx = 0;
+        const liftedLayers: ImageLayer[] = [];
+
+        for (const el of result.elements) {
+          const elAssetId = generateId('asset');
+          await saveAssetToDb({
+            id: elAssetId,
+            projectId: project.id,
+            mimeType: 'image/png',
+            width: el.bounds.width,
+            height: el.bounds.height,
+            blob: el.blob,
+            createdAt: now,
+          });
+
+          const name =
+            el.kind === 'text-block'
+              ? `${dict.layers.defaultNames.autoTextBlock} ${++textIdx}`
+              : `${dict.layers.defaultNames.autoObject} ${++objIdx}`;
+
+          liftedLayers.push({
+            id: generateId('layer'),
+            name,
+            type: 'image',
+            visible: true,
+            locked: false,
+            opacity: 1,
+            blendMode: 'source-over',
+            x: Math.round(el.bounds.x * scaleToCanvasX),
+            y: Math.round(el.bounds.y * scaleToCanvasY),
+            width: Math.max(16, Math.round(el.bounds.width * scaleToCanvasX)),
+            height: Math.max(16, Math.round(el.bounds.height * scaleToCanvasY)),
+            rotation: 0,
+            scaleX: 1,
+            scaleY: 1,
+            zIndex: 2 + liftedLayers.length,
+            assetId: elAssetId,
+            naturalWidth: el.bounds.width,
+            naturalHeight: el.bounds.height,
+            adjustments: createDefaultAdjustments(),
+          });
+        }
+
+        // Preserve any existing native text layers the user already added on top
+        const existingTextLayers = project.layers.filter((l) => l.type === 'text');
+        const nextLayers = normalizeZIndices([
+          cleanBgLayer,
+          zoneLayer,
+          ...liftedLayers,
+          ...existingTextLayers,
+        ]);
+
+        get().mutateActiveProject(
+          (p) => ({
+            ...p,
+            sourceAssetId: p.sourceAssetId || sourceAssetId,
+            layers: nextLayers,
+          }),
+          { recordHistory: true, immediateSave: true }
+        );
+
+        set((s) => ({
+          selectedLayerId: liftedLayers[liftedLayers.length - 1]?.id ?? cleanBgLayer.id,
+          toolMode: 'select',
+          mobileSheet: null,
+          assetVersion: s.assetVersion + 1,
+          aiProgress: { open: true, mode: 'local', step: 'done' },
+        }));
+
+        get().pushToast(
+          `${dict.toast.localDecomposeDone} (${liftedLayers.length} ${dict.dashboard.layersCount})`,
+          'success'
+        );
+
+        setTimeout(() => {
+          if (get().aiProgress.step === 'done' && get().aiProgress.mode === 'local') {
+            get().closeAiProgress();
+          }
+        }, 900);
+      } catch {
+        set({ aiProgress: { open: false, mode: 'local', step: 'done' } });
+        get().pushToast(dict.toast.localDecomposeEmpty, 'error');
+      }
+    },
+
     runAiAutoDecompose: async () => {
       const project = get().activeProject;
       if (!project) return;
@@ -1401,7 +1680,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
         return;
       }
 
-      set({ aiProgress: { open: true, step: 'analyze' } });
+      set({ aiProgress: { open: true, mode: 'ai', step: 'analyze' } });
 
       try {
         const dataUrl = await blobToDataUrl(assetRecord.blob);
@@ -1781,7 +2060,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
         return;
       }
 
-      set({ aiProgress: { open: true, step: 'restyle' } });
+      set({ aiProgress: { open: true, mode: 'ai', step: 'restyle' } });
 
       try {
         const dataUrl = await blobToDataUrl(assetRecord.blob);

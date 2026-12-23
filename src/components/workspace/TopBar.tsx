@@ -14,6 +14,7 @@ import {
   Redo2,
   Settings,
   Undo2,
+  Zap,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
@@ -42,6 +43,7 @@ export function TopBar() {
   const setExportModalOpen = useStudioStore((s) => s.setExportModalOpen);
   const setSettingsModalOpen = useStudioStore((s) => s.setSettingsModalOpen);
   const setToolMode = useStudioStore((s) => s.setToolMode);
+  const runLocalAutoDecomposeAction = useStudioStore((s) => s.runLocalAutoDecomposeAction);
 
   const [editingTitle, setEditingTitle] = useState(false);
   const [draftTitle, setDraftTitle] = useState('');
@@ -64,7 +66,7 @@ export function TopBar() {
           onClick={() => void goToDashboard()}
           title={t.nav.backToProjects}
           aria-label={t.nav.backToProjects}
-          className="inline-flex h-11 min-w-[44px] items-center justify-center gap-1.5 rounded-xl border border-slate-700/80 bg-[#191f2d] px-2.5 text-xs font-medium text-slate-200 transition hover:border-amber-500/60 hover:text-white"
+          className="inline-flex h-11 min-w-[44px] shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-700/80 bg-[#191f2d] px-2.5 text-xs font-medium text-slate-200 transition hover:border-amber-500/60 hover:text-white"
         >
           <ArrowLeft className="h-4 w-4" />
           <span className="hidden xl:inline">{t.nav.myProjects}</span>
@@ -197,7 +199,7 @@ export function TopBar() {
             type="button"
             onClick={requestZoomFit}
             title={t.nav.zoomFit}
-            className="inline-flex h-9 items-center gap-1 rounded-lg px-2 text-xs font-medium text-slate-300 hover:bg-slate-800 hover:text-white"
+            className="inline-flex h-9 items-center gap-1 whitespace-nowrap rounded-lg px-2 text-xs font-medium text-slate-300 hover:bg-slate-800 hover:text-white"
           >
             <Maximize2 className="h-3.5 w-3.5" />
             <span>{t.nav.zoomFit}</span>
@@ -209,21 +211,32 @@ export function TopBar() {
           type="button"
           onClick={() => void updateSettings({ snapEnabled: !snapEnabled })}
           title={t.nav.smartSnap}
-          className={`inline-flex h-10 items-center gap-1.5 rounded-xl border px-3 text-xs font-medium transition ${
+          className={`inline-flex h-10 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border px-3 text-xs font-medium transition ${
             snapEnabled
               ? 'border-amber-500/50 bg-amber-500/15 text-amber-300'
               : 'border-slate-800 bg-[#10141c] text-slate-400 hover:text-white'
           }`}
         >
-          <Magnet className="h-3.5 w-3.5" />
-          <span className="hidden xl:inline">{t.nav.smartSnap}</span>
+          <Magnet className="h-3.5 w-3.5 shrink-0" />
+          <span className="hidden 2xl:inline">{t.nav.smartSnap}</span>
+        </button>
+
+        {/* Quick One-Click Auto Split (No API) */}
+        <button
+          type="button"
+          onClick={() => void runLocalAutoDecomposeAction()}
+          title={t.ai.localAutoTitle}
+          className="inline-flex h-10 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border border-emerald-500/50 bg-emerald-500/15 px-3 text-xs font-semibold text-emerald-300 transition hover:bg-emerald-500 hover:text-slate-950"
+        >
+          <Zap className="h-3.5 w-3.5 shrink-0" />
+          <span>{t.ai.localAutoShort}</span>
         </button>
       </div>
 
       {/* Right: Auto-save status, TH|EN, AI Settings, Export */}
       <div className="flex items-center gap-1.5 sm:gap-2">
         {/* Auto-saved Status Badge */}
-        <div className="hidden items-center gap-1.5 rounded-full border border-slate-800 bg-[#10141c] px-2.5 py-1 text-[11px] font-medium text-slate-300 xl:flex">
+        <div className="hidden shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-slate-800 bg-[#10141c] px-2.5 py-1 text-[11px] font-medium text-slate-300 xl:flex">
           {saveStatus === 'saving' ? (
             <>
               <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-400" />
@@ -279,7 +292,7 @@ export function TopBar() {
         <button
           type="button"
           onClick={() => setExportModalOpen(true)}
-          className="inline-flex h-11 items-center gap-1.5 rounded-xl bg-amber-500 px-3.5 text-xs font-semibold text-slate-950 shadow-md shadow-amber-500/20 transition hover:bg-amber-400 active:scale-[0.98] sm:px-4 sm:text-sm"
+          className="inline-flex h-11 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl bg-amber-500 px-3.5 text-xs font-semibold text-slate-950 shadow-md shadow-amber-500/20 transition hover:bg-amber-400 active:scale-[0.98] sm:px-4 sm:text-sm"
         >
           <Download className="h-4 w-4" />
           <span>{t.nav.export}</span>
