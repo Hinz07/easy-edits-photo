@@ -37,7 +37,7 @@ jobs:
         env:
           STATIC_EXPORT: 'true'
           NEXT_PUBLIC_STATIC_MODE: 'true'
-          NEXT_PUBLIC_BASE_PATH: '/layermorph-studio'
+          NEXT_PUBLIC_BASE_PATH: '/easy-edits-photo'
         run: |
           rm -rf src/app/api
           npm run build
