@@ -2,9 +2,9 @@ import type { TranslationDictionary } from './th';
 
 export const en: TranslationDictionary = {
   app: {
-    name: 'LayerMorph Studio',
+    name: 'Easy edits Photo',
     tagline: 'AI Image Layer Decomposition, Per-Layer Mood Grading & Native Thai/English Typography Studio',
-    pwaShortName: 'LayerMorph',
+    pwaShortName: 'Easy edits Photo',
   },
   common: {
     cancel: 'Cancel',

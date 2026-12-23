@@ -1,4 +1,4 @@
-const CACHE_NAME = 'layermorph-studio-v2';
+const CACHE_NAME = 'easy-edits-photo-v3';
 
 self.addEventListener('install', (event) => {
   const scope = self.registration.scope;

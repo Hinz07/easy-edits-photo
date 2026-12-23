@@ -283,7 +283,7 @@ function triggerBlobDownload(blob: Blob, filename: string): void {
   setTimeout(() => URL.revokeObjectURL(url), 4000);
 }
 
-export function sanitizeFilename(name: string, fallback = 'layermorph-export'): string {
+export function sanitizeFilename(name: string, fallback = 'easy-edits-photo-export'): string {
   const cleaned = name
     .replace(/[\\/:*?"<>|]/g, '_')
     .replace(/\s+/g, ' ')

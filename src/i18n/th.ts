@@ -1,8 +1,8 @@
 export const th = {
   app: {
-    name: 'LayerMorph Studio',
+    name: 'Easy edits Photo',
     tagline: 'สตูดิโอแยกเลเยอร์ภาพ จัดเลย์เอาต์ ปรับสีเฉพาะจุด และแก้ไขข้อความไทย/อังกฤษ',
-    pwaShortName: 'LayerMorph',
+    pwaShortName: 'Easy edits Photo',
   },
   common: {
     cancel: 'ยกเลิก',

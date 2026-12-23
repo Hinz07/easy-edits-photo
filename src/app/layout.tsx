@@ -78,14 +78,14 @@ const playfairDisplay = Playfair_Display({
 const BASE_PATH = process.env.NEXT_PUBLIC_BASE_PATH || '';
 
 export const metadata: Metadata = {
-  title: 'LayerMorph Studio — สตูดิโอแยกเลเยอร์ภาพ จัดเลย์เอาต์ และปรับสีเฉพาะจุด',
+  title: 'Easy edits Photo — สตูดิโอแยกเลเยอร์ภาพ จัดเลย์เอาต์ และปรับสีเฉพาะจุด',
   description:
     'เว็บแอปพลิเคชันแยกเลเยอร์ภาพด้วย AI และเครื่องมือแมนนวล จัดเลย์เอาต์ ปรับสี/โทน/มู้ดเฉพาะเลเยอร์และเฉพาะมุม พร้อมแก้ไขข้อความภาษาไทย/อังกฤษ และส่งออก JPEG/PDF ความละเอียดสูง',
   manifest: `${BASE_PATH}/manifest.json`,
   appleWebApp: {
     capable: true,
     statusBarStyle: 'black-translucent',
-    title: 'LayerMorph Studio',
+    title: 'Easy edits Photo',
   },
   icons: {
     icon: `${BASE_PATH}/icons/icon.svg`,

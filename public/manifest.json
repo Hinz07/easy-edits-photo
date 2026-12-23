@@ -1,6 +1,6 @@
 {
-  "name": "LayerMorph Studio — สตูดิโอแยกเลเยอร์ภาพและปรับมู้ดสี",
-  "short_name": "LayerMorph",
+  "name": "Easy edits Photo — สตูดิโอแยกเลเยอร์ภาพและปรับมู้ดสี",
+  "short_name": "Easy edits Photo",
   "description": "เว็บแอปแยกเลเยอร์ภาพ จัดเลย์เอาต์ ปรับสีเฉพาะมุม และแก้ไขข้อความภาษาไทย/อังกฤษ รองรับมือถือและเดสก์ท็อป",
   "lang": "th",
   "start_url": "./",

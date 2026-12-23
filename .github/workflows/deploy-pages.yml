@@ -1,4 +1,4 @@
-name: Deploy LayerMorph Studio to GitHub Pages
+name: Deploy Easy edits Photo to GitHub Pages
 
 on:
   push:
