@@ -1,0 +1,21 @@
+{
+  "name": "LayerMorph Studio — สตูดิโอแยกเลเยอร์ภาพและปรับมู้ดสี",
+  "short_name": "LayerMorph",
+  "description": "เว็บแอปแยกเลเยอร์ภาพ จัดเลย์เอาต์ ปรับสีเฉพาะมุม และแก้ไขข้อความภาษาไทย/อังกฤษ รองรับมือถือและเดสก์ท็อป",
+  "lang": "th",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0e1015",
+  "theme_color": "#14171f",
+  "categories": ["design", "photo", "productivity", "graphics"],
+  "icons": [
+    {
+      "src": "./icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
