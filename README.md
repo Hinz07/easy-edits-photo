@@ -1,28 +1,27 @@
 # Easy edits Photo
 
-สตูดิโอแยกเลเยอร์ภาพ จัดเลย์เอาต์ ปรับสี/โทน/มู้ดเฉพาะเลเยอร์และเฉพาะมุม พร้อมแก้ไขข้อความภาษาไทย/อังกฤษแบบ Native และส่งออกไฟล์ JPEG / PDF ความละเอียดสูง รองรับทั้ง **มือถือ (Touch-First)** และ **เดสก์ท็อป** (PWA-Ready)
+สตูดิโอแยกเลเยอร์ภาพ จัดเลย์เอาต์ ปรับสี/โทน/มู้ดเฉพาะเลเยอร์และเฉพาะมุม พร้อมระบบอ่าน-ลบ-แก้ไขข้อความภาษาไทย/อังกฤษในเครื่อง และการเชื่อมต่อส่งงานแยกเลเยอร์เข้า **Canva** รองรับทั้ง **มือถือ (Touch-First)** และ **เดสก์ท็อป** (PWA-Ready)
 
-🌐 **ลิงก์ใช้งานออนไลน์ (เปิดได้ทันทีทั้งมือถือและ PC):** https://hinz07.github.io/easy-edits-photo/
+🌐 **ลิงก์ใช้งานออนไลน์ทันที (GitHub Pages):** https://hinz07.github.io/easy-edits-photo/
 
-## การเริ่มต้นใช้งาน (Local Development)
+## การเปิดใช้งาน Canva Connect 1 คลิก (ฟรีบน Vercel)
+
+เพื่อให้กดปุ่ม **"เชื่อมต่อบัญชี Canva"** ครั้งเดียวแล้วส่งภาพ/เลเยอร์ไปรับลิงก์แก้ไขบน Canva (`edit_url`) ได้อัตโนมัติ (ต้องใช้ Backend OAuth 2.0 PKCE):
+
+1. สร้าง Integration ฟรีที่ [Canva Developer Portal](https://www.canva.com/developers/)
+2. เปิด Scopes: `design:content:write`, `design:meta:read`, `asset:read`, `asset:write`
+3. Deploy คลังโค้ดนี้บน **Vercel** (ฟรี) และเพิ่ม Environment Variables:
+   - `CANVA_CLIENT_ID`
+   - `CANVA_CLIENT_SECRET`
+4. ตั้งค่า **Authorized Redirect URL** ใน Canva Developer Portal เป็น:
+   `https://<โดเมน-vercel-ของคุณ>/api/canva/callback`
+
+*(หากยังไม่ได้ตั้งค่าบน Vercel สามารถกด **"ดาวน์โหลดไฟล์ .pptx สำหรับ Canva"** จากปุ่ม Canva ได้ทันที แล้วลากไฟล์ `.pptx` เข้า Canva เพื่อแก้ไขทุกเลเยอร์ได้เลย!)*
+
+## การรันพัฒนาบนเครื่อง (Local Development)
 
 ```bash
 npm install
-cp .env.example .env.local # (ไม่บังคับ สามารถกรอก API Key ในหน้า "ตั้งค่าระบบ AI" ของแอปได้เช่นกัน)
+cp .env.example .env.local
 npm run dev
 ```
-
-เปิดเบราว์เซอร์ไปที่ `http://localhost:3000` (ภาษาเริ่มต้นคือ **ภาษาไทย** และมีปุ่มสลับ `TH | EN` ที่มุมขวาบน)
-
-## การตรวจสอบและสร้างไฟล์สำหรับ Production
-
-```bash
-npm run typecheck
-npm run build
-npm run start
-```
-
-## การ Deploy บน Vercel หรือ Cloudflare Pages
-
-- **Vercel:** นำเข้าโปรเจกต์โฟลเดอร์นี้ได้ทันทีแบบ Zero-Config และเพิ่ม `GEMINI_API_KEY` ใน Environment Variables หากต้องการให้ระบบ AI ใช้งานได้ทันทีโดยไม่ต้องกรอกคีย์ในแอป (BYOK ยังคงทำงานได้เสมอ)
-- **Cloudflare Pages:** ใช้ `@cloudflare/next-on-pages` หรือ OpenNext adapter ตามมาตรฐาน Next.js App Router

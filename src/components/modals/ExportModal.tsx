@@ -25,6 +25,7 @@ export function ExportModal() {
   const { t } = useTranslation();
   const open = useStudioStore((s) => s.exportModalOpen);
   const setOpen = useStudioStore((s) => s.setExportModalOpen);
+  const setCanvaModalOpen = useStudioStore((s) => s.setCanvaModalOpen);
   const project = useStudioStore((s) => s.activeProject);
   const pushToast = useStudioStore((s) => s.pushToast);
 
@@ -298,7 +299,19 @@ export function ExportModal() {
         </div>
 
         {/* Footer Action */}
-        <div className="pb-safe flex items-center justify-end gap-2 border-t border-slate-800 bg-[#121620] px-5 py-3.5">
+        <div className="pb-safe flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 bg-[#121620] px-5 py-3.5">
+          <button
+            type="button"
+            disabled={exporting}
+            onClick={() => {
+              setOpen(false);
+              setCanvaModalOpen(true);
+            }}
+            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-gradient-to-r from-cyan-500 to-violet-600 px-3.5 py-2 text-xs font-bold text-white transition hover:opacity-95"
+          >
+            <span>{t.nav.sendToCanva} (.pptx)</span>
+          </button>
+          <div className="flex items-center gap-2">
           <button
             type="button"
             disabled={exporting}
@@ -329,6 +342,7 @@ export function ExportModal() {
               </>
             )}
           </button>
+          </div>
         </div>
       </div>
     </div>

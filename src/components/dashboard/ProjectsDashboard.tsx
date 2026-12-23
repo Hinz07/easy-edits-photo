@@ -32,6 +32,7 @@ export function ProjectsDashboard() {
   const deleteProject = useStudioStore((s) => s.deleteProject);
   const registerImportedProject = useStudioStore((s) => s.registerImportedProject);
   const setSettingsModalOpen = useStudioStore((s) => s.setSettingsModalOpen);
+  const setCanvaModalOpen = useStudioStore((s) => s.setCanvaModalOpen);
   const pushToast = useStudioStore((s) => s.pushToast);
 
   const imageInputRef = useRef<HTMLInputElement>(null);
@@ -153,6 +154,15 @@ export function ProjectsDashboard() {
                 EN
               </button>
             </div>
+
+            <button
+              type="button"
+              onClick={() => setCanvaModalOpen(true)}
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-gradient-to-r from-cyan-500 to-violet-600 px-3.5 py-2 text-xs font-bold text-white shadow-md shadow-violet-600/20 transition hover:opacity-95 sm:text-sm"
+            >
+              <Layers className="h-4 w-4" />
+              <span>Canva</span>
+            </button>
 
             <button
               type="button"

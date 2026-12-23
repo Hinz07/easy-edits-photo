@@ -42,6 +42,7 @@ export function TopBar() {
   const requestZoomFit = useStudioStore((s) => s.requestZoomFit);
   const updateSettings = useStudioStore((s) => s.updateSettings);
   const setExportModalOpen = useStudioStore((s) => s.setExportModalOpen);
+  const setCanvaModalOpen = useStudioStore((s) => s.setCanvaModalOpen);
   const setSettingsModalOpen = useStudioStore((s) => s.setSettingsModalOpen);
   const setToolMode = useStudioStore((s) => s.setToolMode);
   const runLocalAutoDecomposeAction = useStudioStore((s) => s.runLocalAutoDecomposeAction);
@@ -304,6 +305,18 @@ export function TopBar() {
         >
           <Settings className="h-4 w-4 text-amber-400" />
           <span className="hidden 2xl:inline">{t.nav.aiSettings}</span>
+        </button>
+
+        {/* Send to Canva CTA */}
+        <button
+          type="button"
+          onClick={() => setCanvaModalOpen(true)}
+          title={t.nav.sendToCanva}
+          className="inline-flex h-11 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl bg-gradient-to-r from-cyan-500 to-violet-600 px-3 text-xs font-bold text-white shadow-md shadow-violet-600/25 transition hover:opacity-95 active:scale-[0.98] sm:px-3.5"
+        >
+          <Layers className="h-4 w-4 shrink-0" />
+          <span className="hidden sm:inline">{t.nav.sendToCanva}</span>
+          <span className="sm:hidden">Canva</span>
         </button>
 
         {/* Export Primary CTA */}

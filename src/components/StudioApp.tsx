@@ -7,6 +7,7 @@ import { useStudioStore } from '@/store/useStudioStore';
 import { ProjectsDashboard } from './dashboard/ProjectsDashboard';
 import { StudioWorkspace } from './workspace/StudioWorkspace';
 import { ExportModal } from './modals/ExportModal';
+import { CanvaBridgeModal } from './modals/CanvaBridgeModal';
 import { SettingsModal } from './modals/SettingsModal';
 import { AiProgressModal } from './modals/AiProgressModal';
 import { StudioErrorBoundary } from './ErrorBoundary';
@@ -17,6 +18,8 @@ function StudioShell() {
   const view = useStudioStore((s) => s.view);
   const activeProject = useStudioStore((s) => s.activeProject);
   const initialize = useStudioStore((s) => s.initialize);
+  const pushToast = useStudioStore((s) => s.pushToast);
+  const setCanvaModalOpen = useStudioStore((s) => s.setCanvaModalOpen);
   const toasts = useStudioStore((s) => s.toasts);
   const dismissToast = useStudioStore((s) => s.dismissToast);
 
@@ -26,7 +29,21 @@ function StudioShell() {
       const basePath = process.env.NEXT_PUBLIC_BASE_PATH || '';
       navigator.serviceWorker.register(`${basePath}/sw.js`).catch(() => undefined);
     }
-  }, [initialize]);
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      const canvaFlag = params.get('canva');
+      if (canvaFlag) {
+        if (canvaFlag === 'connected') {
+          pushToast(t.toast.canvaConnected, 'success');
+          setCanvaModalOpen(true);
+        }
+        params.delete('canva');
+        const nextQuery = params.toString();
+        const cleanUrl = `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ''}${window.location.hash}`;
+        window.history.replaceState({}, '', cleanUrl);
+      }
+    }
+  }, [initialize, pushToast, setCanvaModalOpen, t.toast.canvaConnected]);
 
   if (!initialized) {
     return (
@@ -48,6 +65,9 @@ function StudioShell() {
       {/* Global Modals wrapped in isolated Error Boundaries */}
       <StudioErrorBoundary sectionName="ExportModal">
         <ExportModal />
+      </StudioErrorBoundary>
+      <StudioErrorBoundary sectionName="CanvaBridgeModal">
+        <CanvaBridgeModal />
       </StudioErrorBoundary>
       <StudioErrorBoundary sectionName="SettingsModal">
         <SettingsModal />

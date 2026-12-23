@@ -116,6 +116,7 @@ interface StudioState {
   fitRequestNonce: number;
 
   exportModalOpen: boolean;
+  canvaModalOpen: boolean;
   settingsModalOpen: boolean;
   aiProgress: AiProgressState;
   toasts: ToastItem[];
@@ -159,6 +160,7 @@ interface StudioState {
   setStageView: (scale: number, pos: { x: number; y: number }) => void;
   requestZoomFit: () => void;
   setExportModalOpen: (open: boolean) => void;
+  setCanvaModalOpen: (open: boolean) => void;
   setSettingsModalOpen: (open: boolean) => void;
   closeAiProgress: () => void;
 
@@ -353,6 +355,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
     fitRequestNonce: 0,
 
     exportModalOpen: false,
+    canvaModalOpen: false,
     settingsModalOpen: false,
     aiProgress: { open: false, step: 'analyze' },
     toasts: [],
@@ -777,6 +780,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
     setStageView: (scale, pos) => set({ stageScale: scale, stagePos: pos }),
     requestZoomFit: () => set((s) => ({ fitRequestNonce: s.fitRequestNonce + 1 })),
     setExportModalOpen: (open) => set({ exportModalOpen: open }),
+    setCanvaModalOpen: (open) => set({ canvaModalOpen: open }),
     setSettingsModalOpen: (open) => set({ settingsModalOpen: open }),
     closeAiProgress: () =>
       set((s) => ({ aiProgress: { ...s.aiProgress, open: false } })),
