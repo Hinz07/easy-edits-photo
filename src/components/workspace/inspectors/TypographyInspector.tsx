@@ -7,6 +7,7 @@ import {
   AlignRight,
   Pipette,
   Plus,
+  ScanText,
   ShieldCheck,
   Type,
   Upload,
@@ -38,6 +39,8 @@ export function TypographyInspector() {
   const snapshotForHistory = useStudioStore((s) => s.snapshotForHistory);
   const setEditingTextLayerId = useStudioStore((s) => s.setEditingTextLayerId);
   const setToolMode = useStudioStore((s) => s.setToolMode);
+  const toolMode = useStudioStore((s) => s.toolMode);
+  const setMobileSheet = useStudioStore((s) => s.setMobileSheet);
   const uploadCustomFont = useStudioStore((s) => s.uploadCustomFont);
 
   const fontInputRef = useRef<HTMLInputElement>(null);
@@ -72,6 +75,29 @@ export function TypographyInspector() {
           <Plus className="h-3.5 w-3.5" />
           {t.typography.addText}
         </button>
+      </div>
+
+      {/* Tap-to-Edit Baked-In Text Directly on Image (OCR + Clean Erase + Live Edit) */}
+      <div className="rounded-xl border border-sky-500/35 bg-sky-500/10 p-3">
+        <button
+          type="button"
+          onClick={() => {
+            const nextMode = toolMode === 'edit-image-text' ? 'select' : 'edit-image-text';
+            setToolMode(nextMode);
+            if (typeof window !== 'undefined' && window.innerWidth < 1024 && nextMode === 'edit-image-text') {
+              setMobileSheet(null);
+            }
+          }}
+          className={`inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl px-3.5 py-2 text-xs font-bold transition ${
+            toolMode === 'edit-image-text'
+              ? 'bg-sky-400 text-slate-950 shadow-lg shadow-sky-500/25'
+              : 'bg-sky-500 text-slate-950 hover:bg-sky-400'
+          }`}
+        >
+          <ScanText className="h-4 w-4 shrink-0" />
+          <span>{t.ai.editImageTextBtn}</span>
+        </button>
+        <p className="mt-1.5 text-[11px] text-sky-100/85">{t.ai.editImageTextDesc}</p>
       </div>
 
       {!textLayer ? (

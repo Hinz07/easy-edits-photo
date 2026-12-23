@@ -33,6 +33,7 @@ interface LayerNodeProps {
   onDragEndNode: (layer: Layer, node: Konva.Node) => void;
   onTransformEndNode: (layer: Layer, node: Konva.Node) => void;
   onDoubleActivateText: (layerId: string) => void;
+  onDoubleActivateImage?: (layerId: string, canvasX: number, canvasY: number) => void;
   registerNodeRef: (layerId: string, node: Konva.Node | null) => void;
 }
 
@@ -47,6 +48,7 @@ export const LayerNode = React.memo(function LayerNode({
   onDragEndNode,
   onTransformEndNode,
   onDoubleActivateText,
+  onDoubleActivateImage,
   registerNodeRef,
 }: LayerNodeProps) {
   const assetVersion = useStudioStore((s) => s.assetVersion);
@@ -64,6 +66,7 @@ export const LayerNode = React.memo(function LayerNode({
         onDragMoveNode={onDragMoveNode}
         onDragEndNode={onDragEndNode}
         onTransformEndNode={onTransformEndNode}
+        onDoubleActivateImage={onDoubleActivateImage}
         registerNodeRef={registerNodeRef}
       />
     );
@@ -105,6 +108,7 @@ function ImageLayerNode({
   onDragMoveNode,
   onDragEndNode,
   onTransformEndNode,
+  onDoubleActivateImage,
   registerNodeRef,
 }: {
   layer: ImageLayer;
@@ -115,6 +119,7 @@ function ImageLayerNode({
   onDragMoveNode: (layer: Layer, node: Konva.Node) => void;
   onDragEndNode: (layer: Layer, node: Konva.Node) => void;
   onTransformEndNode: (layer: Layer, node: Konva.Node) => void;
+  onDoubleActivateImage?: (layerId: string, canvasX: number, canvasY: number) => void;
   registerNodeRef: (layerId: string, node: Konva.Node | null) => void;
 }) {
   const [sourceImg, setSourceImg] = useState<HTMLImageElement | null>(() =>
@@ -192,6 +197,28 @@ function ImageLayerNode({
         if (!interactive) return;
         e.cancelBubble = true;
         onSelect(layer.id);
+      }}
+      onDblClick={(e) => {
+        if (!interactive || !onDoubleActivateImage) return;
+        e.cancelBubble = true;
+        const stage = e.target.getStage();
+        const ptr = stage?.getPointerPosition();
+        if (stage && ptr) {
+          const cx = (ptr.x - stage.x()) / stage.scaleX();
+          const cy = (ptr.y - stage.y()) / stage.scaleY();
+          onDoubleActivateImage(layer.id, cx, cy);
+        }
+      }}
+      onDblTap={(e) => {
+        if (!interactive || !onDoubleActivateImage) return;
+        e.cancelBubble = true;
+        const stage = e.target.getStage();
+        const ptr = stage?.getPointerPosition();
+        if (stage && ptr) {
+          const cx = (ptr.x - stage.x()) / stage.scaleX();
+          const cy = (ptr.y - stage.y()) / stage.scaleY();
+          onDoubleActivateImage(layer.id, cx, cy);
+        }
       }}
       onDragMove={(e) => onDragMoveNode(layer, e.target)}
       onDragEnd={(e) => onDragEndNode(layer, e.target)}
@@ -272,6 +299,7 @@ function TextLayerNode({
   onDragEndNode: (layer: Layer, node: Konva.Node) => void;
   onTransformEndNode: (layer: Layer, node: Konva.Node) => void;
   onDoubleActivateText: (layerId: string) => void;
+  onDoubleActivateImage?: (layerId: string, canvasX: number, canvasY: number) => void;
   registerNodeRef: (layerId: string, node: Konva.Node | null) => void;
 }) {
   const textRef = useRef<Konva.Text>(null);

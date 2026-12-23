@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   Cpu,
   Loader2,
+  ScanText,
   Scissors,
   Settings,
   Sparkles,
@@ -26,52 +27,82 @@ export function AiProgressModal() {
   if (!aiProgress.open) return null;
 
   const isLocal = aiProgress.mode === 'local';
+  const isOcrTap = aiProgress.mode === 'ocr-tap';
   const isError = aiProgress.step === 'error';
   const isDone = aiProgress.step === 'done';
 
   const stepLabel =
-    aiProgress.step === 'analyze'
-      ? isLocal
-        ? t.ai.progress.localStepAnalyze
-        : t.ai.progress.stepAnalyze
-      : aiProgress.step === 'inpaint'
-        ? isLocal
-          ? t.ai.progress.localStepInpaint
-          : t.ai.progress.stepInpaint
-        : aiProgress.step === 'assemble'
+    isOcrTap
+      ? aiProgress.step === 'inpaint'
+        ? t.ai.progress.ocrTapStepErase
+        : t.ai.progress.ocrTapStepRead
+      : aiProgress.step === 'ocr'
+        ? t.ai.progress.localStepOcr
+        : aiProgress.step === 'analyze'
           ? isLocal
-            ? t.ai.progress.localStepAssemble
-            : t.ai.progress.stepAssemble
-          : aiProgress.step === 'restyle'
-            ? t.ai.progress.stepRestyle
-            : aiProgress.step === 'done'
+            ? t.ai.progress.localStepAnalyze
+            : t.ai.progress.stepAnalyze
+          : aiProgress.step === 'inpaint'
+            ? isLocal
+              ? t.ai.progress.localStepInpaint
+              : t.ai.progress.stepInpaint
+            : aiProgress.step === 'assemble'
               ? isLocal
-                ? t.ai.progress.localDone
-                : t.ai.progress.stepDone
-              : aiProgress.errorMessage || t.ai.progress.fallbackDesc;
+                ? t.ai.progress.localStepAssemble
+                : t.ai.progress.stepAssemble
+              : aiProgress.step === 'restyle'
+                ? t.ai.progress.stepRestyle
+                : aiProgress.step === 'done'
+                  ? isLocal
+                    ? t.ai.progress.localDone
+                    : t.ai.progress.stepDone
+                  : aiProgress.errorMessage || t.ai.progress.fallbackDesc;
 
-  const steps = isLocal
+  const steps = isOcrTap
     ? ([
-        { id: 'analyze', label: t.ai.progress.localStepAnalyze },
-        { id: 'inpaint', label: t.ai.progress.localStepInpaint },
-        { id: 'assemble', label: t.ai.progress.localStepAssemble },
+        { id: 'ocr', label: t.ai.progress.ocrTapStepRead },
+        { id: 'inpaint', label: t.ai.progress.ocrTapStepErase },
       ] as const)
-    : ([
-        { id: 'analyze', label: t.ai.progress.stepAnalyze },
-        { id: 'inpaint', label: t.ai.progress.stepInpaint },
-        { id: 'assemble', label: t.ai.progress.stepAssemble },
-      ] as const);
+    : isLocal
+      ? ([
+          { id: 'ocr', label: t.ai.progress.localStepOcr },
+          { id: 'analyze', label: t.ai.progress.localStepAnalyze },
+          { id: 'inpaint', label: t.ai.progress.localStepInpaint },
+          { id: 'assemble', label: t.ai.progress.localStepAssemble },
+        ] as const)
+      : ([
+          { id: 'analyze', label: t.ai.progress.stepAnalyze },
+          { id: 'inpaint', label: t.ai.progress.stepInpaint },
+          { id: 'assemble', label: t.ai.progress.stepAssemble },
+        ] as const);
 
-  const activeOrder =
-    aiProgress.step === 'analyze'
+  const activeOrder = isOcrTap
+    ? aiProgress.step === 'ocr'
       ? 0
       : aiProgress.step === 'inpaint'
         ? 1
-        : aiProgress.step === 'assemble'
-          ? 2
-          : aiProgress.step === 'done'
-            ? 3
-            : -1;
+        : 2
+    : isLocal
+      ? aiProgress.step === 'ocr'
+        ? 0
+        : aiProgress.step === 'analyze'
+          ? 1
+          : aiProgress.step === 'inpaint'
+            ? 2
+            : aiProgress.step === 'assemble'
+              ? 3
+              : aiProgress.step === 'done'
+                ? 4
+                : -1
+      : aiProgress.step === 'analyze'
+        ? 0
+        : aiProgress.step === 'inpaint'
+          ? 1
+          : aiProgress.step === 'assemble'
+            ? 2
+            : aiProgress.step === 'done'
+              ? 3
+              : -1;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
@@ -84,15 +115,19 @@ export function AiProgressModal() {
                   ? 'bg-amber-500/15 text-amber-400'
                   : isDone
                     ? 'bg-emerald-500/15 text-emerald-400'
-                    : isLocal
-                      ? 'bg-emerald-500/15 text-emerald-400'
-                      : 'bg-indigo-500/15 text-indigo-400'
+                    : isOcrTap
+                      ? 'bg-sky-500/15 text-sky-400'
+                      : isLocal
+                        ? 'bg-emerald-500/15 text-emerald-400'
+                        : 'bg-indigo-500/15 text-indigo-400'
               }`}
             >
               {isError ? (
                 <AlertCircle className="h-6 w-6" />
               ) : isDone ? (
                 <CheckCircle2 className="h-6 w-6" />
+              ) : isOcrTap ? (
+                <ScanText className="h-6 w-6 animate-pulse" />
               ) : isLocal ? (
                 <Cpu className="h-6 w-6 animate-pulse" />
               ) : (
@@ -102,9 +137,11 @@ export function AiProgressModal() {
             <h3 className="studio-heading text-base font-bold text-white">
               {isError
                 ? t.ai.progress.fallbackTitle
-                : isLocal
-                  ? t.ai.progress.localTitle
-                  : t.ai.progress.title}
+                : isOcrTap
+                  ? t.ai.progress.ocrTapTitle
+                  : isLocal
+                    ? t.ai.progress.localTitle
+                    : t.ai.progress.title}
             </h3>
           </div>
           {(isError || isDone) && (
@@ -133,9 +170,11 @@ export function AiProgressModal() {
                     completed
                       ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200'
                       : current
-                        ? isLocal
-                          ? 'border-emerald-500/50 bg-emerald-500/15 text-white'
-                          : 'border-indigo-500/50 bg-indigo-500/15 text-white'
+                        ? isOcrTap
+                          ? 'border-sky-500/50 bg-sky-500/15 text-white'
+                          : isLocal
+                            ? 'border-emerald-500/50 bg-emerald-500/15 text-white'
+                            : 'border-indigo-500/50 bg-indigo-500/15 text-white'
                         : 'border-slate-800 bg-[#10141c] text-slate-500'
                   }`}
                 >
@@ -144,7 +183,11 @@ export function AiProgressModal() {
                   ) : current ? (
                     <Loader2
                       className={`h-4 w-4 shrink-0 animate-spin ${
-                        isLocal ? 'text-emerald-400' : 'text-indigo-400'
+                        isOcrTap
+                          ? 'text-sky-400'
+                          : isLocal
+                            ? 'text-emerald-400'
+                            : 'text-indigo-400'
                       }`}
                     />
                   ) : (

@@ -65,7 +65,14 @@ function LayerThumbnail({ layer }: { layer: Layer }) {
 
   if (layer.type === 'text') {
     const tl = layer as TextLayer;
-    const bg = tl.badgeEnabled ? tl.badgeColor : undefined;
+    let bg = tl.badgeEnabled ? tl.badgeColor : undefined;
+    if (!bg && tl.fill?.startsWith('#') && tl.fill.length === 7) {
+      const r = parseInt(tl.fill.slice(1, 3), 16);
+      const g = parseInt(tl.fill.slice(3, 5), 16);
+      const b = parseInt(tl.fill.slice(5, 7), 16);
+      const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      if (lum < 78) bg = '#CBD5E1';
+    }
     return (
       <span
         className="studio-heading flex h-full w-full items-center justify-center rounded-[5px] text-xs font-bold"

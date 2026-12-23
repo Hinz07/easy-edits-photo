@@ -59,6 +59,9 @@ export function CanvasStage() {
   const deleteLayer = useStudioStore((s) => s.deleteLayer);
   const applyManualRegionExtract = useStudioStore((s) => s.applyManualRegionExtract);
   const applyCoverAndReplaceText = useStudioStore((s) => s.applyCoverAndReplaceText);
+  const extractAndEditTextAtCanvasTarget = useStudioStore(
+    (s) => s.extractAndEditTextAtCanvasTarget
+  );
   const runLocalAutoDecomposeAction = useStudioStore((s) => s.runLocalAutoDecomposeAction);
   const pushToast = useStudioStore((s) => s.pushToast);
 
@@ -405,7 +408,7 @@ export function CanvasStage() {
       return;
     }
 
-    if (toolMode === 'extract-rect' || toolMode === 'cover-text') {
+    if (toolMode === 'extract-rect' || toolMode === 'cover-text' || toolMode === 'edit-image-text') {
       setIsDrawingTool(true);
       setDragRect({ startX: pt.x, startY: pt.y, x: pt.x, y: pt.y, width: 0, height: 0 });
       return;
@@ -431,7 +434,7 @@ export function CanvasStage() {
     if (!pointer) return;
     const pt = toCanvasCoords(pointer);
 
-    if (toolMode === 'extract-rect' || toolMode === 'cover-text') {
+    if (toolMode === 'extract-rect' || toolMode === 'cover-text' || toolMode === 'edit-image-text') {
       setDragRect((prev) => {
         if (!prev) return null;
         return {
@@ -457,10 +460,28 @@ export function CanvasStage() {
     if (!isDrawingTool) return;
     setIsDrawingTool(false);
 
-    if ((toolMode === 'extract-rect' || toolMode === 'cover-text') && dragRect) {
+    if ((toolMode === 'extract-rect' || toolMode === 'cover-text' || toolMode === 'edit-image-text') && dragRect) {
       const rect = dragRect;
       setDragRect(null);
-      if (rect.width >= 10 && rect.height >= 10) {
+      if (toolMode === 'edit-image-text') {
+        if (rect.width < 12 && rect.height < 12) {
+          // Single tap on text inside image -> auto-expand & OCR!
+          await extractAndEditTextAtCanvasTarget({
+            mode: 'point',
+            x: rect.startX,
+            y: rect.startY,
+          });
+        } else {
+          // Dragged box over text -> OCR that exact block!
+          await extractAndEditTextAtCanvasTarget({
+            mode: 'rect',
+            x: rect.x,
+            y: rect.y,
+            width: rect.width,
+            height: rect.height,
+          });
+        }
+      } else if (rect.width >= 10 && rect.height >= 10) {
         if (toolMode === 'extract-rect') {
           await applyManualRegionExtract({
             mode: 'rect',
@@ -585,17 +606,19 @@ export function CanvasStage() {
       : null;
 
   const toolBannerText =
-    toolMode === 'extract-rect' || toolMode === 'extract-lasso'
-      ? t.ai.extractActiveBanner
-      : toolMode === 'extract-magic'
-        ? t.ai.extractMagicBanner
-        : toolMode === 'cover-text'
-          ? t.ai.coverActiveBanner
-          : toolMode === 'eyedropper-text'
-            ? t.typography.eyedropperActive
-            : toolMode === 'eyedropper-swap'
-              ? t.color.selectiveSwap.pickingHint
-              : null;
+    toolMode === 'edit-image-text'
+      ? t.ai.editImageTextBanner
+      : toolMode === 'extract-rect' || toolMode === 'extract-lasso'
+        ? t.ai.extractActiveBanner
+        : toolMode === 'extract-magic'
+          ? t.ai.extractMagicBanner
+          : toolMode === 'cover-text'
+            ? t.ai.coverActiveBanner
+            : toolMode === 'eyedropper-text'
+              ? t.typography.eyedropperActive
+              : toolMode === 'eyedropper-swap'
+                ? t.color.selectiveSwap.pickingHint
+                : null;
 
   return (
     <div
@@ -603,23 +626,34 @@ export function CanvasStage() {
       className={`canvas-checkerboard relative h-full w-full overflow-hidden touch-none select-none ${
         isPanning
           ? 'cursor-grab active:cursor-grabbing'
-          : toolMode.startsWith('eyedropper') || toolMode.startsWith('extract') || toolMode === 'cover-text'
+          : toolMode.startsWith('eyedropper') ||
+              toolMode.startsWith('extract') ||
+              toolMode === 'cover-text' ||
+              toolMode === 'edit-image-text'
             ? 'cursor-crosshair'
             : 'cursor-default'
       }`}
     >
-      {/* One-Tap Floating Auto-Split Pill when a freshly uploaded flat single-layer image is open */}
+      {/* One-Tap Floating Action Pills when a freshly uploaded flat single-layer image is open */}
       {!toolBannerText &&
         project.layers.length === 1 &&
         project.layers[0].type === 'background' && (
-          <div className="pointer-events-auto absolute left-1/2 top-3 z-20 -translate-x-1/2">
+          <div className="pointer-events-auto absolute left-1/2 top-3 z-20 flex max-w-[96%] -translate-x-1/2 flex-wrap items-center justify-center gap-2">
             <button
               type="button"
               onClick={() => void runLocalAutoDecomposeAction()}
-              className="inline-flex min-h-[44px] items-center gap-2 whitespace-nowrap rounded-full border border-emerald-400/70 bg-emerald-500 px-5 py-2 text-xs font-bold text-slate-950 shadow-xl shadow-emerald-950/50 transition hover:bg-emerald-400 active:scale-[0.98] sm:text-sm"
+              className="inline-flex min-h-[44px] items-center gap-2 whitespace-nowrap rounded-full border border-emerald-400/70 bg-emerald-500 px-4 py-2 text-xs font-bold text-slate-950 shadow-xl shadow-emerald-950/50 transition hover:bg-emerald-400 active:scale-[0.98] sm:px-5 sm:text-sm"
             >
               <Zap className="h-4 w-4 shrink-0" />
               <span>{t.ai.quickBannerCta}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setToolMode('edit-image-text')}
+              className="inline-flex min-h-[44px] items-center gap-2 whitespace-nowrap rounded-full border border-sky-400/70 bg-[#131c2b]/95 px-4 py-2 text-xs font-bold text-sky-300 shadow-xl backdrop-blur-md transition hover:bg-sky-500 hover:text-slate-950 active:scale-[0.98] sm:text-sm"
+            >
+              <Type className="h-4 w-4 shrink-0" />
+              <span>{t.ai.editImageTextBtn}</span>
             </button>
           </div>
         )}
@@ -629,8 +663,8 @@ export function CanvasStage() {
         <div className="pointer-events-auto absolute left-1/2 top-3 z-20 flex max-w-[92%] -translate-x-1/2 items-center gap-2.5 rounded-2xl border border-amber-500/50 bg-[#141923]/95 px-4 py-2 text-xs font-medium text-amber-100 shadow-xl backdrop-blur-md">
           {toolMode.startsWith('eyedropper') ? (
             <Pipette className="h-4 w-4 shrink-0 text-amber-400" />
-          ) : toolMode === 'cover-text' ? (
-            <Type className="h-4 w-4 shrink-0 text-amber-400" />
+          ) : toolMode === 'cover-text' || toolMode === 'edit-image-text' ? (
+            <Type className="h-4 w-4 shrink-0 text-sky-400" />
           ) : (
             <Scissors className="h-4 w-4 shrink-0 text-amber-400" />
           )}
@@ -717,6 +751,14 @@ export function CanvasStage() {
                 onDragEndNode={handleDragEndNode}
                 onTransformEndNode={handleTransformEndNode}
                 onDoubleActivateText={(id) => setEditingTextLayerId(id)}
+                onDoubleActivateImage={(layerId, cx, cy) => {
+                  void extractAndEditTextAtCanvasTarget({
+                    mode: 'point',
+                    x: cx,
+                    y: cy,
+                    targetLayerId: layerId,
+                  });
+                }}
                 registerNodeRef={registerNodeRef}
               />
             ))}

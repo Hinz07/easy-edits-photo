@@ -47,6 +47,10 @@ import {
   runLocalAutoDecompose,
   type LocalDecomposeSensitivity,
 } from '@/lib/localAutoDecompose';
+import {
+  expandPointToTextLineRect,
+  recognizeTextInRegion,
+} from '@/lib/localOcr';
 import { createDemoProjectInDb } from '@/lib/demoProject';
 import { getAIProvider } from '@/lib/aiProvider';
 import { AnalyzeResponseSchema, ImageEditResponseSchema, type AnalyzeResponse } from '@/types/ai';
@@ -75,8 +79,8 @@ export interface ToastItem {
 
 export interface AiProgressState {
   open: boolean;
-  mode?: 'ai' | 'local';
-  step: 'analyze' | 'inpaint' | 'assemble' | 'restyle' | 'done' | 'error';
+  mode?: 'ai' | 'local' | 'ocr-tap';
+  step: 'ocr' | 'analyze' | 'inpaint' | 'assemble' | 'restyle' | 'done' | 'error';
   detailMessage?: string;
   errorMessage?: string;
 }
@@ -199,6 +203,11 @@ interface StudioState {
   // Dual-Engine Operations
   applyManualRegionExtract: (input: RegionExtractInput) => Promise<boolean>;
   applyCoverAndReplaceText: (rect: { x: number; y: number; width: number; height: number }) => Promise<boolean>;
+  extractAndEditTextAtCanvasTarget: (
+    target:
+      | { mode: 'point'; x: number; y: number; targetLayerId?: string }
+      | { mode: 'rect'; x: number; y: number; width: number; height: number; targetLayerId?: string }
+  ) => Promise<boolean>;
   replaceImageLayerWithEditableText: (layerId: string) => void;
   runLocalAutoDecomposeAction: (sensitivityOverride?: LocalDecomposeSensitivity) => Promise<void>;
   runAiAutoDecompose: () => Promise<void>;
@@ -1289,107 +1298,196 @@ export const useStudioStore = create<StudioState>((set, get) => {
     },
 
     applyCoverAndReplaceText: async (rect) => {
+      return get().extractAndEditTextAtCanvasTarget({
+        mode: 'rect',
+        x: rect.x,
+        y: rect.y,
+        width: rect.width,
+        height: rect.height,
+      });
+    },
+
+    extractAndEditTextAtCanvasTarget: async (target) => {
       const project = get().activeProject;
       if (!project) return false;
       const dict = getDict(get().settings.language);
 
-      const bgLayer = project.layers.find(
-        (l): l is ImageLayer => l.type === 'background' || l.type === 'image'
-      );
-      if (!bgLayer) {
+      // Find the topmost visible image/background layer containing the tap/rect
+      const probeX = target.mode === 'point' ? target.x : target.x + target.width / 2;
+      const probeY = target.mode === 'point' ? target.y : target.y + target.height / 2;
+
+      const sortedImageLayers = [...project.layers]
+        .filter((l): l is ImageLayer => l.visible && (l.type === 'image' || l.type === 'background'))
+        .sort((a, b) => b.zIndex - a.zIndex);
+
+      const targetLayer =
+        (target.targetLayerId
+          ? sortedImageLayers.find((l) => l.id === target.targetLayerId)
+          : undefined) ??
+        sortedImageLayers.find(
+          (l) =>
+            probeX >= l.x &&
+            probeX <= l.x + l.width * Math.abs(l.scaleX || 1) &&
+            probeY >= l.y &&
+            probeY <= l.y + l.height * Math.abs(l.scaleY || 1)
+        ) ??
+        sortedImageLayers[sortedImageLayers.length - 1];
+
+      if (!targetLayer) {
         get().pushToast(dict.errors.noSourceImage, 'warning');
         return false;
       }
 
-      const sourceImg = await loadCachedAssetImage(bgLayer.assetId);
+      const sourceImg = await loadCachedAssetImage(targetLayer.assetId);
       if (!sourceImg) return false;
 
-      const scaleToImgX = sourceImg.naturalWidth / Math.max(1, bgLayer.width);
-      const scaleToImgY = sourceImg.naturalHeight / Math.max(1, bgLayer.height);
+      const layerW = Math.max(1, targetLayer.width * Math.abs(targetLayer.scaleX || 1));
+      const layerH = Math.max(1, targetLayer.height * Math.abs(targetLayer.scaleY || 1));
+      const scaleToImgX = sourceImg.naturalWidth / layerW;
+      const scaleToImgY = sourceImg.naturalHeight / layerH;
 
-      const { patchedBlob, suggestedTextColor } = await patchRegionsOnImage(sourceImg, [
-        {
-          x: (rect.x - bgLayer.x) * scaleToImgX,
-          y: (rect.y - bgLayer.y) * scaleToImgY,
-          width: rect.width * scaleToImgX,
-          height: rect.height * scaleToImgY,
-        },
-      ]);
+      set({ aiProgress: { open: true, mode: 'ocr-tap', step: 'ocr' } });
 
-      const patchedAssetId = generateId('asset');
-      await saveAssetToDb({
-        id: patchedAssetId,
-        projectId: project.id,
-        mimeType: 'image/png',
-        width: sourceImg.naturalWidth,
-        height: sourceImg.naturalHeight,
-        blob: patchedBlob,
-        createdAt: Date.now(),
-      });
+      try {
+        // 1. Determine image-space crop rectangle (auto-expand single tap into full text line!)
+        let imgCrop: { x: number; y: number; width: number; height: number };
+        if (target.mode === 'point') {
+          const px = Math.max(0, Math.min(sourceImg.naturalWidth - 1, (target.x - targetLayer.x) * scaleToImgX));
+          const py = Math.max(0, Math.min(sourceImg.naturalHeight - 1, (target.y - targetLayer.y) * scaleToImgY));
+          imgCrop = expandPointToTextLineRect(sourceImg, px, py);
+        } else {
+          imgCrop = {
+            x: Math.max(0, (target.x - targetLayer.x) * scaleToImgX),
+            y: Math.max(0, (target.y - targetLayer.y) * scaleToImgY),
+            width: Math.max(16, target.width * scaleToImgX),
+            height: Math.max(12, target.height * scaleToImgY),
+          };
+        }
 
-      const newTextId = generateId('layer');
-      const estFontSize = Math.max(20, Math.min(120, Math.round(rect.height * 0.56)));
-      const textLayer: TextLayer = {
-        id: newTextId,
-        name: dict.layers.defaultNames.newText,
-        type: 'text',
-        visible: true,
-        locked: false,
-        opacity: 1,
-        blendMode: 'source-over',
-        x: Math.round(rect.x),
-        y: Math.round(rect.y),
-        width: Math.max(120, Math.round(rect.width)),
-        height: Math.max(52, Math.round(rect.height)),
-        rotation: 0,
-        scaleX: 1,
-        scaleY: 1,
-        zIndex: project.layers.length,
-        text: get().settings.language === 'th' ? 'ข้อความใหม่' : 'New Text',
-        fontFamily: 'Prompt',
-        fontSize: estFontSize,
-        fontWeight: '700',
-        fontStyle: 'normal',
-        fill: suggestedTextColor,
-        align: 'left',
-        letterSpacing: 0,
-        lineHeight: 1.5,
-        strokeColor: '#000000',
-        strokeWidth: 0,
-        shadowEnabled: false,
-        shadowColor: 'rgba(0,0,0,0.45)',
-        shadowBlur: 8,
-        shadowOffsetX: 0,
-        shadowOffsetY: 2,
-        badgeEnabled: false,
-        badgeColor: '#000000',
-        badgeOpacity: 0.7,
-        badgePaddingX: 16,
-        badgePaddingY: 8,
-        badgeRadius: 12,
-      };
+        // 2. Run on-device Thai+English OCR on that exact region
+        let recognized = null;
+        try {
+          recognized = await recognizeTextInRegion(sourceImg, imgCrop);
+        } catch {
+          recognized = null;
+        }
 
-      get().mutateActiveProject((p) => ({
-        ...p,
-        layers: normalizeZIndices([
-          ...p.layers.map((l) =>
-            l.id === bgLayer.id && (l.type === 'background' || l.type === 'image')
-              ? { ...l, assetId: patchedAssetId }
-              : l
-          ),
-          textLayer,
-        ]),
-      }));
+        // If user simply double-tapped an empty area with no text detected at all, avoid damaging the background
+        if (!recognized && target.mode === 'point') {
+          set({ aiProgress: { open: false, mode: 'ocr-tap', step: 'done' } });
+          get().pushToast(dict.toast.ocrNoTextAtTap, 'warning');
+          return false;
+        }
 
-      set((s) => ({
-        selectedLayerId: newTextId,
-        editingTextLayerId: newTextId,
-        toolMode: 'select',
-        inspectorTab: 'typography',
-        assetVersion: s.assetVersion + 1,
-      }));
-      get().pushToast(dict.toast.textReplaced, 'success');
-      return true;
+        // 3. Erase the original baked-in text cleanly from the image layer!
+        set({ aiProgress: { open: true, mode: 'ocr-tap', step: 'inpaint' } });
+        const eraseRect = recognized ? recognized.bounds : imgCrop;
+        const pad = Math.max(4, Math.round(eraseRect.height * 0.14));
+        const paddedErase = {
+          x: Math.max(0, eraseRect.x - pad),
+          y: Math.max(0, eraseRect.y - pad),
+          width: Math.min(sourceImg.naturalWidth - Math.max(0, eraseRect.x - pad), eraseRect.width + pad * 2),
+          height: Math.min(sourceImg.naturalHeight - Math.max(0, eraseRect.y - pad), eraseRect.height + pad * 2),
+        };
+
+        const { patchedBlob, suggestedTextColor } = await patchRegionsOnImage(sourceImg, [paddedErase]);
+
+        const patchedAssetId = generateId('asset');
+        await saveAssetToDb({
+          id: patchedAssetId,
+          projectId: project.id,
+          mimeType: 'image/png',
+          width: sourceImg.naturalWidth,
+          height: sourceImg.naturalHeight,
+          blob: patchedBlob,
+          createdAt: Date.now(),
+        });
+
+        // 4. Spawn true native editable TextLayer pre-filled with the exact original text & color!
+        const newTextId = generateId('layer');
+        const canvasX = targetLayer.x + eraseRect.x / scaleToImgX;
+        const canvasY = targetLayer.y + eraseRect.y / scaleToImgY;
+        const canvasW = Math.max(120, Math.round((eraseRect.width / scaleToImgX) * 1.12));
+        const canvasH = Math.max(48, Math.round((eraseRect.height / scaleToImgY) * 1.25));
+
+        const recognizedText =
+          recognized?.text ||
+          (get().settings.language === 'th' ? 'ข้อความใหม่' : 'New Text');
+        const fontSize = recognized
+          ? Math.max(14, Math.min(220, Math.round(recognized.fontSize / scaleToImgY)))
+          : Math.max(20, Math.min(120, Math.round(canvasH * 0.55)));
+
+        const textLayer: TextLayer = {
+          id: newTextId,
+          name: recognizedText.slice(0, 26),
+          type: 'text',
+          visible: true,
+          locked: false,
+          opacity: 1,
+          blendMode: 'source-over',
+          x: Math.round(canvasX),
+          y: Math.round(Math.max(0, canvasY - fontSize * 0.12)),
+          width: canvasW,
+          height: canvasH,
+          rotation: 0,
+          scaleX: 1,
+          scaleY: 1,
+          zIndex: project.layers.length,
+          text: recognizedText,
+          fontFamily: recognized?.fontFamily ?? 'Prompt',
+          fontSize,
+          fontWeight: recognized?.fontWeight ?? '700',
+          fontStyle: 'normal',
+          fill: recognized?.fill ?? suggestedTextColor,
+          align: recognized?.align ?? 'left',
+          letterSpacing: 0,
+          lineHeight: 1.5,
+          strokeColor: '#000000',
+          strokeWidth: 0,
+          shadowEnabled: false,
+          shadowColor: 'rgba(0,0,0,0.45)',
+          shadowBlur: 8,
+          shadowOffsetX: 0,
+          shadowOffsetY: 2,
+          badgeEnabled: false,
+          badgeColor: '#000000',
+          badgeOpacity: 0.7,
+          badgePaddingX: 16,
+          badgePaddingY: 8,
+          badgeRadius: 12,
+        };
+
+        get().mutateActiveProject(
+          (p) => ({
+            ...p,
+            layers: normalizeZIndices([
+              ...p.layers.map((l) =>
+                l.id === targetLayer.id && (l.type === 'background' || l.type === 'image')
+                  ? { ...l, assetId: patchedAssetId }
+                  : l
+              ),
+              textLayer,
+            ]),
+          }),
+          { recordHistory: true, immediateSave: true }
+        );
+
+        set((s) => ({
+          selectedLayerId: newTextId,
+          editingTextLayerId: newTextId,
+          toolMode: 'select',
+          inspectorTab: 'typography',
+          assetVersion: s.assetVersion + 1,
+          aiProgress: { open: false, mode: 'ocr-tap', step: 'done' },
+        }));
+
+        get().pushToast(dict.toast.ocrExtractedText, 'success');
+        return true;
+      } catch {
+        set({ aiProgress: { open: false, mode: 'ocr-tap', step: 'done' } });
+        get().pushToast(dict.toast.ocrNoTextAtTap, 'warning');
+        return false;
+      }
     },
 
     replaceImageLayerWithEditableText: (layerId) => {
@@ -1479,7 +1577,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
         return;
       }
 
-      set({ aiProgress: { open: true, mode: 'local', step: 'analyze' } });
+      set({ aiProgress: { open: true, mode: 'local', step: 'ocr' } });
 
       try {
         const sourceImg = await loadImageFromBlob(assetRecord.blob);
@@ -1487,7 +1585,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
           set({ aiProgress: { open: true, mode: 'local', step: stage } });
         });
 
-        if (result.elements.length === 0) {
+        if (result.elements.length === 0 && result.textBlocks.length === 0) {
           set({ aiProgress: { open: false, mode: 'local', step: 'done' } });
           get().pushToast(dict.toast.localDecomposeEmpty, 'warning');
           return;
@@ -1575,7 +1673,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
         };
 
         let objIdx = 0;
-        let textIdx = 0;
+        let panelIdx = 0;
         const liftedLayers: ImageLayer[] = [];
 
         for (const el of result.elements) {
@@ -1591,8 +1689,8 @@ export const useStudioStore = create<StudioState>((set, get) => {
           });
 
           const name =
-            el.kind === 'text-block'
-              ? `${dict.layers.defaultNames.autoTextBlock} ${++textIdx}`
+            el.kind === 'panel'
+              ? `${dict.layers.defaultNames.autoPanel} ${++panelIdx}`
               : `${dict.layers.defaultNames.autoObject} ${++objIdx}`;
 
           liftedLayers.push({
@@ -1618,13 +1716,59 @@ export const useStudioStore = create<StudioState>((set, get) => {
           });
         }
 
-        // Preserve any existing native text layers the user already added on top
-        const existingTextLayers = project.layers.filter((l) => l.type === 'text');
+        // Convert every recognized OCR text line into a TRUE native editable TextLayer!
+        const recognizedTextLayers: TextLayer[] = result.textBlocks.map((tb, idx) => {
+          const fontSize = Math.max(12, Math.min(220, Math.round(tb.fontSize * scaleToCanvasY)));
+          const bx = Math.round(tb.bounds.x * scaleToCanvasX);
+          const by = Math.round(Math.max(0, tb.bounds.y * scaleToCanvasY - fontSize * 0.14));
+          const bw = Math.max(100, Math.round(tb.bounds.width * scaleToCanvasX * 1.14));
+          const bh = Math.max(42, Math.round(tb.bounds.height * scaleToCanvasY * 1.28));
+          return {
+            id: generateId('layer'),
+            name: tb.text.slice(0, 26),
+            type: 'text',
+            visible: true,
+            locked: false,
+            opacity: 1,
+            blendMode: 'source-over',
+            x: bx,
+            y: by,
+            width: bw,
+            height: bh,
+            rotation: 0,
+            scaleX: 1,
+            scaleY: 1,
+            zIndex: 20 + idx,
+            text: tb.text,
+            fontFamily: tb.fontFamily,
+            fontSize,
+            fontWeight: tb.fontWeight,
+            fontStyle: 'normal',
+            fill: tb.fill,
+            align: tb.align,
+            letterSpacing: 0,
+            lineHeight: 1.5,
+            strokeColor: '#000000',
+            strokeWidth: 0,
+            shadowEnabled: false,
+            shadowColor: 'rgba(0,0,0,0.45)',
+            shadowBlur: 8,
+            shadowOffsetX: 0,
+            shadowOffsetY: 2,
+            badgeEnabled: false,
+            badgeColor: '#000000',
+            badgeOpacity: 0.75,
+            badgePaddingX: 16,
+            badgePaddingY: 8,
+            badgeRadius: 12,
+          };
+        });
+
         const nextLayers = normalizeZIndices([
           cleanBgLayer,
           zoneLayer,
           ...liftedLayers,
-          ...existingTextLayers,
+          ...recognizedTextLayers,
         ]);
 
         get().mutateActiveProject(
@@ -1636,24 +1780,33 @@ export const useStudioStore = create<StudioState>((set, get) => {
           { recordHistory: true, immediateSave: true }
         );
 
+        const defaultSelect =
+          recognizedTextLayers[0]?.id ??
+          liftedLayers[liftedLayers.length - 1]?.id ??
+          cleanBgLayer.id;
+
         set((s) => ({
-          selectedLayerId: liftedLayers[liftedLayers.length - 1]?.id ?? cleanBgLayer.id,
+          selectedLayerId: defaultSelect,
+          inspectorTab: recognizedTextLayers.length > 0 ? 'typography' : 'layout',
           toolMode: 'select',
           mobileSheet: null,
           assetVersion: s.assetVersion + 1,
           aiProgress: { open: true, mode: 'local', step: 'done' },
         }));
 
+        const totalCreated = liftedLayers.length + recognizedTextLayers.length;
         get().pushToast(
-          `${dict.toast.localDecomposeDone} (${liftedLayers.length} ${dict.dashboard.layersCount})`,
+          `${dict.toast.localDecomposeDone} (${liftedLayers.length} ${dict.layers.types.image} • ${recognizedTextLayers.length} ${dict.layers.types.text})`,
           'success'
         );
 
-        setTimeout(() => {
-          if (get().aiProgress.step === 'done' && get().aiProgress.mode === 'local') {
-            get().closeAiProgress();
-          }
-        }, 900);
+        if (totalCreated > 0) {
+          setTimeout(() => {
+            if (get().aiProgress.step === 'done' && get().aiProgress.mode === 'local') {
+              get().closeAiProgress();
+            }
+          }, 900);
+        }
       } catch {
         set({ aiProgress: { open: false, mode: 'local', step: 'done' } });
         get().pushToast(dict.toast.localDecomposeEmpty, 'error');

@@ -12,6 +12,7 @@ import {
   Maximize2,
   MousePointer2,
   Redo2,
+  ScanText,
   Settings,
   Undo2,
   Zap,
@@ -230,6 +231,23 @@ export function TopBar() {
         >
           <Zap className="h-3.5 w-3.5 shrink-0" />
           <span>{t.ai.localAutoShort}</span>
+        </button>
+
+        {/* Quick Tap-to-Edit Text in Photo */}
+        <button
+          type="button"
+          onClick={() =>
+            setToolMode(toolMode === 'edit-image-text' ? 'select' : 'edit-image-text')
+          }
+          title={t.ai.editImageTextTitle}
+          className={`inline-flex h-10 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border px-3 text-xs font-semibold transition ${
+            toolMode === 'edit-image-text'
+              ? 'border-sky-400 bg-sky-500 text-slate-950'
+              : 'border-sky-500/45 bg-sky-500/15 text-sky-300 hover:bg-sky-500 hover:text-slate-950'
+          }`}
+        >
+          <ScanText className="h-3.5 w-3.5 shrink-0" />
+          <span className="hidden xl:inline">{t.ai.editImageTextShort}</span>
         </button>
       </div>
 

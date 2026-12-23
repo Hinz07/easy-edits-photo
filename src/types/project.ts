@@ -173,7 +173,8 @@ export type CanvasToolMode =
   | 'extract-rect'
   | 'extract-lasso'
   | 'extract-magic'
-  | 'cover-text';
+  | 'cover-text'
+  | 'edit-image-text';
 
 export function createDefaultAdjustments(): ImageAdjustments {
   return {

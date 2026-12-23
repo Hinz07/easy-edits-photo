@@ -5,6 +5,7 @@ import {
   Cpu,
   Lasso,
   Paintbrush,
+  ScanText,
   Scissors,
   Settings,
   Sparkles,
@@ -213,26 +214,26 @@ export function AiToolsInspector() {
         </div>
       </section>
 
-      {/* Engine B: Cover & Replace Text */}
-      <section className="space-y-2.5 rounded-2xl border border-slate-800 bg-[#10141c] p-4">
+      {/* Tap-to-Edit Text Directly in Photo (Reads Original Text + Erases Old Text + Edits Live) */}
+      <section className="space-y-2.5 rounded-2xl border border-sky-500/40 bg-gradient-to-br from-sky-500/15 via-[#131b29] to-[#10141c] p-4">
         <div className="flex items-center gap-2">
-          <Type className="h-4 w-4 text-sky-400" />
+          <ScanText className="h-4 w-4 text-sky-400" />
           <h4 className="studio-heading text-xs font-bold text-white">
-            {t.ai.coverReplaceText}
+            {t.ai.editImageTextTitle}
           </h4>
         </div>
-        <p className="text-xs text-slate-400">{t.ai.coverReplaceDesc}</p>
+        <p className="text-xs text-slate-300">{t.ai.editImageTextDesc}</p>
         <button
           type="button"
-          onClick={() => activateCanvasTool('cover-text')}
-          className={`inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border px-4 py-2 text-xs font-semibold transition ${
-            toolMode === 'cover-text'
-              ? 'border-sky-400 bg-sky-500 text-slate-950'
-              : 'border-slate-700 bg-[#181f2c] text-sky-300 hover:border-sky-500/60'
+          onClick={() => activateCanvasTool('edit-image-text')}
+          className={`inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border px-4 py-2 text-xs font-bold transition ${
+            toolMode === 'edit-image-text'
+              ? 'border-sky-300 bg-sky-400 text-slate-950 shadow-lg shadow-sky-500/20'
+              : 'border-sky-500/50 bg-sky-500/20 text-sky-200 hover:bg-sky-500 hover:text-slate-950'
           }`}
         >
-          <Type className="h-4 w-4" />
-          {t.ai.coverReplaceText}
+          <ScanText className="h-4 w-4" />
+          {t.ai.editImageTextBtn}
         </button>
       </section>
 

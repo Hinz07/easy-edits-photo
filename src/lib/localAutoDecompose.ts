@@ -1,10 +1,14 @@
 import { applyEdgeSampledPatch, rgbToHex } from './imageProcessor';
+import {
+  recognizeAllTextInImage,
+  type RecognizedTextBlock,
+} from './localOcr';
 import { canvasToBlob, disposeCanvas } from './memoryGuard';
 
 export type LocalDecomposeSensitivity = 'coarse' | 'balanced' | 'detailed';
 
 export interface LocalDecomposedElement {
-  kind: 'object' | 'text-block';
+  kind: 'panel' | 'object';
   blob: Blob;
   bounds: { x: number; y: number; width: number; height: number };
   dominantColor: string;
@@ -14,6 +18,7 @@ export interface LocalDecomposedElement {
 export interface LocalDecomposeResult {
   cleanBackgroundBlob: Blob;
   elements: LocalDecomposedElement[];
+  textBlocks: RecognizedTextBlock[];
   cornerColors: {
     topLeft: string;
     bottomRight: string;
@@ -33,8 +38,14 @@ interface RawComponent {
   pixels: number[];
 }
 
-function colorDistSq(r1: number, g1: number, b1: number, r2: number, g2: number, b2: number): number {
-  // Perceptually weighted RGB distance (fast Lab approximation)
+function colorDistSq(
+  r1: number,
+  g1: number,
+  b1: number,
+  r2: number,
+  g2: number,
+  b2: number
+): number {
   const rMean = (r1 + r2) * 0.5;
   const dr = r1 - r2;
   const dg = g1 - g2;
@@ -47,8 +58,7 @@ function colorDistSq(r1: number, g1: number, b1: number, r2: number, g2: number,
 }
 
 /**
- * Quantizes border pixels into up to 4 dominant background color clusters
- * so solid backdrops, 2-tone gradients, and framed posters are modeled accurately.
+ * Estimates up to 4 dominant background color clusters from the outer margins.
  */
 function estimateBorderBackgroundClusters(
   data: Uint8ClampedArray,
@@ -72,9 +82,8 @@ function estimateBorderBackgroundClusters(
 
   if (samples.length === 0) return [[16, 18, 24]];
 
-  // Simple greedy color-bin clustering (4 clusters max, very fast)
   const clusters: Array<{ r: number; g: number; b: number; count: number }> = [];
-  const mergeThreshSq = 38 * 38 * 4;
+  const mergeThreshSq = 36 * 36 * 4;
 
   for (const [r, g, b] of samples) {
     let bestIdx = -1;
@@ -98,9 +107,145 @@ function estimateBorderBackgroundClusters(
   }
 
   clusters.sort((a, b) => b.count - a.count);
-  const top = clusters.slice(0, 4).filter((c) => c.count >= Math.max(2, samples.length * 0.06));
+  const top = clusters.slice(0, 4).filter((c) => c.count >= Math.max(2, samples.length * 0.05));
   const chosen = top.length > 0 ? top : clusters.slice(0, 2);
   return chosen.map((c) => [c.r / c.count, c.g / c.count, c.b / c.count]);
+}
+
+/**
+ * Pass 1: Smooth 2D Spatial Background Surface Field.
+ * Builds a coarse 16x16 grid of local background-closest colors and bilinearly interpolates
+ * across the image so elements sitting over gradients, vignettes, or split backdrops stand out cleanly.
+ */
+function buildLocalBackgroundField(
+  data: Uint8ClampedArray,
+  w: number,
+  h: number,
+  borderClusters: Array<[number, number, number]>
+): Uint8ClampedArray {
+  const gx = 16;
+  const gy = 16;
+  const gridR = new Float32Array(gx * gy);
+  const gridG = new Float32Array(gx * gy);
+  const gridB = new Float32Array(gx * gy);
+  const gridW = new Float32Array(gx * gy);
+
+  const cellW = w / gx;
+  const cellH = h / gy;
+
+  // In each coarse tile, collect pixels closest to border priors (ignoring foreground outliers)
+  for (let cy = 0; cy < gy; cy++) {
+    const y0 = Math.floor(cy * cellH);
+    const y1 = Math.min(h, Math.ceil((cy + 1) * cellH));
+    for (let cx = 0; cx < gx; cx++) {
+      const x0 = Math.floor(cx * cellW);
+      const x1 = Math.min(w, Math.ceil((cx + 1) * cellW));
+
+      const cellSamples: Array<{ d: number; r: number; g: number; b: number }> = [];
+      for (let y = y0; y < y1; y += 2) {
+        for (let x = x0; x < x1; x += 2) {
+          const p = (y * w + x) * 4;
+          const r = data[p];
+          const g = data[p + 1];
+          const b = data[p + 2];
+          let minD = Infinity;
+          for (let k = 0; k < borderClusters.length; k++) {
+            const bc = borderClusters[k];
+            const d = colorDistSq(r, g, b, bc[0], bc[1], bc[2]);
+            if (d < minD) minD = d;
+          }
+          cellSamples.push({ d: minD, r, g, b });
+        }
+      }
+
+      if (cellSamples.length === 0) continue;
+      cellSamples.sort((a, b) => a.d - b.d);
+      // Lowest 35% distance-to-border pixels represent local background color in this tile
+      const take = Math.max(1, Math.floor(cellSamples.length * 0.35));
+      let sr = 0;
+      let sg = 0;
+      let sb = 0;
+      for (let i = 0; i < take; i++) {
+        sr += cellSamples[i].r;
+        sg += cellSamples[i].g;
+        sb += cellSamples[i].b;
+      }
+      const idx = cy * gx + cx;
+      gridR[idx] = sr / take;
+      gridG[idx] = sg / take;
+      gridB[idx] = sb / take;
+      gridW[idx] = 1;
+    }
+  }
+
+  // Smooth the coarse background grid twice so sudden object tiles are softened by neighbor backdrop
+  for (let pass = 0; pass < 2; pass++) {
+    const nextR = new Float32Array(gridR);
+    const nextG = new Float32Array(gridG);
+    const nextB = new Float32Array(gridB);
+    for (let cy = 0; cy < gy; cy++) {
+      for (let cx = 0; cx < gx; cx++) {
+        let sr = 0;
+        let sg = 0;
+        let sb = 0;
+        let cnt = 0;
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            const nx = cx + dx;
+            const ny = cy + dy;
+            if (nx < 0 || nx >= gx || ny < 0 || ny >= gy) continue;
+            const ni = ny * gx + nx;
+            if (gridW[ni] === 0) continue;
+            sr += gridR[ni];
+            sg += gridG[ni];
+            sb += gridB[ni];
+            cnt++;
+          }
+        }
+        if (cnt > 0) {
+          const i = cy * gx + cx;
+          nextR[i] = sr / cnt;
+          nextG[i] = sg / cnt;
+          nextB[i] = sb / cnt;
+        }
+      }
+    }
+    gridR.set(nextR);
+    gridG.set(nextG);
+    gridB.set(nextB);
+  }
+
+  // Bilinearly upsample coarse background field back to w x h
+  const field = new Uint8ClampedArray(w * h * 3);
+  for (let y = 0; y < h; y++) {
+    const fy = Math.max(0, Math.min(gy - 1.001, (y / h) * (gy - 1)));
+    const y0 = Math.floor(fy);
+    const y1 = Math.min(gy - 1, y0 + 1);
+    const ty = fy - y0;
+
+    for (let x = 0; x < w; x++) {
+      const fx = Math.max(0, Math.min(gx - 1.001, (x / w) * (gx - 1)));
+      const x0 = Math.floor(fx);
+      const x1 = Math.min(gx - 1, x0 + 1);
+      const tx = fx - x0;
+
+      const i00 = y0 * gx + x0;
+      const i10 = y0 * gx + x1;
+      const i01 = y1 * gx + x0;
+      const i11 = y1 * gx + x1;
+
+      const w00 = (1 - tx) * (1 - ty);
+      const w10 = tx * (1 - ty);
+      const w01 = (1 - tx) * ty;
+      const w11 = tx * ty;
+
+      const o = (y * w + x) * 3;
+      field[o] = gridR[i00] * w00 + gridR[i10] * w10 + gridR[i01] * w01 + gridR[i11] * w11;
+      field[o + 1] = gridG[i00] * w00 + gridG[i10] * w10 + gridG[i01] * w01 + gridG[i11] * w11;
+      field[o + 2] = gridB[i00] * w00 + gridB[i10] * w10 + gridB[i01] * w01 + gridB[i11] * w11;
+    }
+  }
+  return field;
 }
 
 function sampleCornerColor(
@@ -129,9 +274,6 @@ function sampleCornerColor(
   return rgbToHex(r / n, g / n, b / n);
 }
 
-/**
- * Computes Sobel edge magnitude per pixel (0..255).
- */
 function computeEdgeMap(data: Uint8ClampedArray, w: number, h: number): Uint8Array {
   const lum = new Float32Array(w * h);
   for (let i = 0; i < w * h; i++) {
@@ -163,14 +305,9 @@ function computeEdgeMap(data: Uint8ClampedArray, w: number, h: number): Uint8Arr
   return edge;
 }
 
-/**
- * Otsu's optimal adaptive threshold over a 0..255 saliency histogram.
- */
 function computeOtsuThreshold(values: Uint8Array): number {
   const hist = new Int32Array(256);
-  for (let i = 0; i < values.length; i++) {
-    hist[values[i]]++;
-  }
+  for (let i = 0; i < values.length; i++) hist[values[i]]++;
   const total = values.length;
   let sum = 0;
   for (let t = 0; t < 256; t++) sum += t * hist[t];
@@ -178,7 +315,7 @@ function computeOtsuThreshold(values: Uint8Array): number {
   let sumB = 0;
   let wB = 0;
   let maxVar = -1;
-  let threshold = 42;
+  let threshold = 38;
 
   for (let t = 0; t < 256; t++) {
     wB += hist[t];
@@ -254,10 +391,6 @@ function erodeBinary(src: Uint8Array, w: number, h: number, radius: number): Uin
   return out;
 }
 
-/**
- * Flood-fills from the outer 1-pixel rim of a component's local mask so interior
- * bright highlights/details inside an object stay opaque (no punched-out holes!).
- */
 function fillInteriorHoles(localMask: Uint8Array, bw: number, bh: number): Uint8Array {
   const pw = bw + 2;
   const ph = bh + 2;
@@ -297,7 +430,6 @@ function fillInteriorHoles(localMask: Uint8Array, bw: number, bh: number): Uint8
   const filled = new Uint8Array(bw * bh);
   for (let y = 0; y < bh; y++) {
     for (let x = 0; x < bw; x++) {
-      // Any pixel unreachable from the outside rim belongs to the solid foreground object
       filled[y * bw + x] = visited[(y + 1) * pw + (x + 1)] ? 0 : 255;
     }
   }
@@ -343,7 +475,7 @@ function extractConnectedComponents(
       if (x > maxX) maxX = x;
       if (y > maxY) maxY = y;
 
-      if (edgeMap[idx] > 38) edgePixels++;
+      if (edgeMap[idx] > 35) edgePixels++;
       const p = idx * 4;
       rSum += data[p];
       gSum += data[p + 1];
@@ -381,76 +513,56 @@ function extractConnectedComponents(
 }
 
 /**
- * Merges horizontally-aligned characters/words (including Thai floating upper/lower vowels
- * and tone marks) into unified text lines, and merges overlapping graphic fragments.
+ * Smart Object Merging (Pass 3):
+ * Only merges two visual components if one is deeply contained inside the other (>= 50% area overlap),
+ * preventing nearby non-touching objects (like a floating badge near a cup or separate icons)
+ * from accidentally gluing into one single layer!
  */
-function mergeRelatedComponents(
+function mergeNestedObjectsOnly(
   raw: RawComponent[],
   w: number,
   h: number,
   sensitivity: LocalDecomposeSensitivity
 ): RawComponent[] {
   const totalArea = w * h;
-  // Filter tiny dust before grouping
-  const minPix = Math.max(6, Math.round(totalArea * 0.00018));
+  const minPix = Math.max(8, Math.round(totalArea * (sensitivity === 'detailed' ? 0.00025 : 0.00045)));
   const list = raw
     .filter((c) => c.pixelCount >= minPix)
     .map((c) => ({ ...c, pixels: [...c.pixels] }));
 
-  const horizGapFactor = sensitivity === 'detailed' ? 1.05 : sensitivity === 'coarse' ? 2.1 : 1.5;
-  const vertAlignTol = Math.max(4, Math.round(h * 0.025));
+  // Build quick label lookup for true pixel-adjacency check
+  const containmentThreshold = sensitivity === 'coarse' ? 0.35 : 0.55;
 
   let changed = true;
   let guard = 0;
 
-  while (changed && guard < 18) {
+  while (changed && guard < 16) {
     changed = false;
     guard++;
 
     for (let i = 0; i < list.length; i++) {
       const a = list[i];
       if (!a) continue;
-      const aw = a.maxX - a.minX + 1;
-      const ah = a.maxY - a.minY + 1;
+      const areaA = Math.max(1, (a.maxX - a.minX + 1) * (a.maxY - a.minY + 1));
 
       for (let j = i + 1; j < list.length; j++) {
         const b = list[j];
         if (!b) continue;
-        const bw = b.maxX - b.minX + 1;
-        const bh = b.maxY - b.minY + 1;
+        const areaB = Math.max(1, (b.maxX - b.minX + 1) * (b.maxY - b.minY + 1));
 
-        // 1. Check bounding-box overlap or containment
-        const pad = sensitivity === 'coarse' ? 4 : 2;
-        const overlaps =
-          a.minX - pad <= b.maxX &&
-          a.maxX + pad >= b.minX &&
-          a.minY - pad <= b.maxY &&
-          a.maxY + pad >= b.minY;
+        const ix0 = Math.max(a.minX, b.minX);
+        const iy0 = Math.max(a.minY, b.minY);
+        const ix1 = Math.min(a.maxX, b.maxX);
+        const iy1 = Math.min(a.maxY, b.maxY);
 
-        // 2. Check Thai/English text-line proximity (same row, small horizontal gap, similar height, or floating vowel above/below)
-        const maxTextH = h * 0.16;
-        const bothSmallEnoughForText = ah <= maxTextH && bh <= maxTextH;
-        const vOverlap = Math.min(a.maxY, b.maxY) - Math.max(a.minY, b.minY);
-        const minH = Math.max(1, Math.min(ah, bh));
-        const maxH = Math.max(ah, bh);
-        const hGap = Math.max(0, Math.max(a.minX - b.maxX, b.minX - a.maxX));
-        const vGap = Math.max(0, Math.max(a.minY - b.maxY, b.minY - a.maxY));
+        if (ix1 <= ix0 || iy1 <= iy0) continue;
 
-        const sameTextLine =
-          bothSmallEnoughForText &&
-          vOverlap >= -vertAlignTol * 0.3 &&
-          (vOverlap / minH > 0.28 || Math.abs((a.minY + a.maxY) / 2 - (b.minY + b.maxY) / 2) < maxH * 0.52) &&
-          hGap <= Math.max(10, maxH * horizGapFactor) &&
-          maxH / minH < 3.4;
+        const interArea = (ix1 - ix0) * (iy1 - iy0);
+        const minBoxArea = Math.min(areaA, areaB);
+        const containment = interArea / minBoxArea;
 
-        // Floating Thai upper vowels / tone marks directly above/below consonant
-        const floatingThaiDiacritic =
-          bothSmallEnoughForText &&
-          minH <= h * 0.045 &&
-          hGap === 0 &&
-          vGap <= Math.max(6, maxH * 0.45);
-
-        if (overlaps || sameTextLine || floatingThaiDiacritic) {
+        // Only merge if deeply nested (e.g., an interior reflection/detail inside a cup)
+        if (containment >= containmentThreshold) {
           a.minX = Math.min(a.minX, b.minX);
           a.minY = Math.min(a.minY, b.minY);
           a.maxX = Math.max(a.maxX, b.maxX);
@@ -460,9 +572,7 @@ function mergeRelatedComponents(
           a.rSum += b.rSum;
           a.gSum += b.gSum;
           a.bSum += b.bSum;
-          for (let k = 0; k < b.pixels.length; k++) {
-            a.pixels.push(b.pixels[k]);
-          }
+          for (let k = 0; k < b.pixels.length; k++) a.pixels.push(b.pixels[k]);
           list.splice(j, 1);
           changed = true;
           break;
@@ -479,25 +589,163 @@ function nextFrame(): Promise<void> {
 }
 
 /**
- * 100% On-Device Computer Vision Auto-Decomposition Pipeline (Zero API Key, Zero Network).
- * Separates a flat uploaded image into:
- * 1) Clean reconstructed background (edge-sampled directional inpainting)
- * 2) Independently movable, transparent-cutout foreground elements & text blocks
- * 3) Auto-sampled corner lighting colors for spatial mood grading
+ * Fast multi-resolution directional edge-sampled inpainting:
+ * Runs diffusion at <=720px (<60ms!) and blends ONLY masked holes back onto pristine full-res canvas.
+ */
+function fastMultiResInpaintOnCanvas(
+  fullCanvas: HTMLCanvasElement,
+  maskCanvas: HTMLCanvasElement,
+  bounds: { minX: number; minY: number; maxX: number; maxY: number }
+): void {
+  const fullW = fullCanvas.width;
+  const fullH = fullCanvas.height;
+  const fullCtx = fullCanvas.getContext('2d', { willReadFrequently: true });
+  if (!fullCtx || bounds.maxX <= bounds.minX || bounds.maxY <= bounds.minY) return;
+
+  const maxInpaintEdge = 720;
+  const ipScale = Math.min(1, maxInpaintEdge / Math.max(fullW, fullH, 1));
+  const ipW = Math.max(32, Math.round(fullW * ipScale));
+  const ipH = Math.max(32, Math.round(fullH * ipScale));
+
+  const ipCanvas = document.createElement('canvas');
+  ipCanvas.width = ipW;
+  ipCanvas.height = ipH;
+  const ipCtx = ipCanvas.getContext('2d', { willReadFrequently: true });
+
+  const ipMaskCanvas = document.createElement('canvas');
+  ipMaskCanvas.width = ipW;
+  ipMaskCanvas.height = ipH;
+  const ipMaskCtx = ipMaskCanvas.getContext('2d', { willReadFrequently: true });
+
+  if (ipCtx && ipMaskCtx) {
+    ipCtx.imageSmoothingEnabled = true;
+    ipCtx.imageSmoothingQuality = 'high';
+    ipCtx.drawImage(fullCanvas, 0, 0, ipW, ipH);
+
+    ipMaskCtx.drawImage(maskCanvas, 0, 0, ipW, ipH);
+    const umData = ipMaskCtx.getImageData(0, 0, ipW, ipH).data;
+    const inpaintMask = new Uint8Array(ipW * ipH);
+    for (let i = 0; i < ipW * ipH; i++) {
+      inpaintMask[i] = umData[i * 4 + 3] > 18 ? 255 : 0;
+    }
+
+    applyEdgeSampledPatch(ipCtx, ipW, ipH, inpaintMask, {
+      x: Math.floor(bounds.minX * ipScale),
+      y: Math.floor(bounds.minY * ipScale),
+      w: Math.ceil((bounds.maxX - bounds.minX + 1) * ipScale),
+      h: Math.ceil((bounds.maxY - bounds.minY + 1) * ipScale),
+    });
+
+    const patchOverlay = document.createElement('canvas');
+    patchOverlay.width = fullW;
+    patchOverlay.height = fullH;
+    const poCtx = patchOverlay.getContext('2d');
+    if (poCtx) {
+      poCtx.imageSmoothingEnabled = true;
+      poCtx.imageSmoothingQuality = 'high';
+      poCtx.drawImage(ipCanvas, 0, 0, fullW, fullH);
+      poCtx.globalCompositeOperation = 'destination-in';
+      poCtx.drawImage(maskCanvas, 0, 0, fullW, fullH);
+      poCtx.globalCompositeOperation = 'source-over';
+      fullCtx.drawImage(patchOverlay, 0, 0, fullW, fullH);
+    }
+    disposeCanvas(patchOverlay);
+  }
+
+  disposeCanvas(ipCanvas);
+  disposeCanvas(ipMaskCanvas);
+}
+
+/**
+ * Upgraded 4-Pass Multi-Scale On-Device Layout & OCR Deconstruction Engine (Zero API Key!).
+ * 1) Recognizes all Thai/English text blocks via dual-polarity on-device OCR (tesseract.js tha+eng)
+ * 2) Cleanly erases detected text from the working image (even text inside colored pills/cards!)
+ * 3) Runs 4-pass spatial background-field + dual-residual CV segmentation to isolate EVERY distinct
+ *    visual object, emblem, badge, card, and graphic without accidentally gluing separate items
+ * 4) Reconstructs a clean background & returns transparent PNG cutouts + native editable text layers!
  */
 export async function runLocalAutoDecompose(
   sourceImg: HTMLImageElement,
   sensitivity: LocalDecomposeSensitivity = 'balanced',
-  onProgress?: (stage: 'analyze' | 'inpaint' | 'assemble') => void
+  onProgress?: (stage: 'ocr' | 'analyze' | 'inpaint' | 'assemble') => void
 ): Promise<LocalDecomposeResult> {
   const fullW = sourceImg.naturalWidth;
   const fullH = sourceImg.naturalHeight;
 
+  // -------------------------------------------------------------------------
+  // STAGE 1: On-Device Thai + English OCR (Dual-Polarity: dark & light text!)
+  // -------------------------------------------------------------------------
+  onProgress?.('ocr');
+  await nextFrame();
+
+  let textBlocks: RecognizedTextBlock[] = [];
+  try {
+    textBlocks = await recognizeAllTextInImage(sourceImg);
+  } catch {
+    // Graceful degradation if OCR worker fails in restricted environment
+    textBlocks = [];
+  }
+
+  // Create full-res working canvas with recognized text cleanly erased FIRST!
+  // This ensures text inside colored pills/cards is cleanly removed from those pills/cards too!
+  const textCleanedCanvas = document.createElement('canvas');
+  textCleanedCanvas.width = fullW;
+  textCleanedCanvas.height = fullH;
+  const tcCtx = textCleanedCanvas.getContext('2d', { willReadFrequently: true });
+  if (!tcCtx) throw new Error('Full 2D context unavailable');
+  tcCtx.drawImage(sourceImg, 0, 0, fullW, fullH);
+
+  if (textBlocks.length > 0) {
+    const textMaskCanvas = document.createElement('canvas');
+    textMaskCanvas.width = fullW;
+    textMaskCanvas.height = fullH;
+    const tmCtx = textMaskCanvas.getContext('2d');
+    let tMinX = fullW;
+    let tMinY = fullH;
+    let tMaxX = 0;
+    let tMaxY = 0;
+
+    if (tmCtx) {
+      tmCtx.fillStyle = '#FFFFFF';
+      for (const tb of textBlocks) {
+        const pad = Math.max(4, Math.round(tb.fontSize * 0.14));
+        const x0 = Math.max(0, tb.bounds.x - pad);
+        const y0 = Math.max(0, tb.bounds.y - pad);
+        const x1 = Math.min(fullW, tb.bounds.x + tb.bounds.width + pad);
+        const y1 = Math.min(fullH, tb.bounds.y + tb.bounds.height + pad);
+        tmCtx.fillRect(x0, y0, x1 - x0, y1 - y0);
+        if (x0 < tMinX) tMinX = x0;
+        if (y0 < tMinY) tMinY = y0;
+        if (x1 > tMaxX) tMaxX = x1;
+        if (y1 > tMaxY) tMaxY = y1;
+      }
+      // Slight feather around text mask edges so inpainting blends invisibly
+      const blurredMask = document.createElement('canvas');
+      blurredMask.width = fullW;
+      blurredMask.height = fullH;
+      const bmCtx = blurredMask.getContext('2d');
+      if (bmCtx) {
+        bmCtx.filter = 'blur(2px)';
+        bmCtx.drawImage(textMaskCanvas, 0, 0);
+        fastMultiResInpaintOnCanvas(textCleanedCanvas, blurredMask, {
+          minX: tMinX,
+          minY: tMinY,
+          maxX: tMaxX,
+          maxY: tMaxY,
+        });
+      }
+      disposeCanvas(blurredMask);
+    }
+    disposeCanvas(textMaskCanvas);
+  }
+
+  // -------------------------------------------------------------------------
+  // STAGE 2: Multi-Scale Spatial Layout Segmentation on Text-Cleaned Image
+  // -------------------------------------------------------------------------
   onProgress?.('analyze');
   await nextFrame();
 
-  // Step 1: Compact analysis buffer (max 360px longest edge -> <40ms on mobile!)
-  const maxWorkEdge = 360;
+  const maxWorkEdge = 400;
   const ratio = Math.min(1, maxWorkEdge / Math.max(fullW, fullH, 1));
   const w = Math.max(32, Math.round(fullW * ratio));
   const h = Math.max(32, Math.round(fullH * ratio));
@@ -506,11 +754,11 @@ export async function runLocalAutoDecompose(
   workCanvas.width = w;
   workCanvas.height = h;
   const wCtx = workCanvas.getContext('2d', { willReadFrequently: true });
-  if (!wCtx) throw new Error('Canvas 2D unavailable');
+  if (!wCtx) throw new Error('Work 2D context unavailable');
 
   wCtx.imageSmoothingEnabled = true;
   wCtx.imageSmoothingQuality = 'high';
-  wCtx.drawImage(sourceImg, 0, 0, w, h);
+  wCtx.drawImage(textCleanedCanvas, 0, 0, w, h);
 
   const imgData = wCtx.getImageData(0, 0, w, h).data;
 
@@ -522,8 +770,9 @@ export async function runLocalAutoDecompose(
     bottomRight: sampleCornerColor(imgData, w, h, w - cw, h - ch, w, h),
   };
 
-  // Step 2: Border-prior background model + Sobel edge saliency map
+  // Pass 1 & 2: Global Border Clusters + Smooth 2D Spatial Background Surface Field + Sobel Edges
   const bgClusters = estimateBorderBackgroundClusters(imgData, w, h);
+  const bgField = buildLocalBackgroundField(imgData, w, h, bgClusters);
   const edgeMap = computeEdgeMap(imgData, w, h);
 
   const saliency = new Uint8Array(w * h);
@@ -537,63 +786,71 @@ export async function runLocalAutoDecompose(
     const g = imgData[p + 1];
     const b = imgData[p + 2];
 
-    let minDistSq = Infinity;
+    let minGlobalSq = Infinity;
     for (let c = 0; c < bgClusters.length; c++) {
       const bc = bgClusters[c];
       const d = colorDistSq(r, g, b, bc[0], bc[1], bc[2]);
-      if (d < minDistSq) minDistSq = d;
+      if (d < minGlobalSq) minGlobalSq = d;
     }
-    const colorScore = Math.min(255, Math.sqrt(minDistSq) * 0.45);
-    const combined = Math.min(255, colorScore * 0.8 + edgeMap[i] * 0.35);
+
+    const fo = i * 3;
+    const localSq = colorDistSq(r, g, b, bgField[fo], bgField[fo + 1], bgField[fo + 2]);
+
+    const globalScore = Math.min(255, Math.sqrt(minGlobalSq) * 0.42);
+    const localScore = Math.min(255, Math.sqrt(localSq) * 0.54);
+    // Combine maximum of local & global contrast + Sobel edge energy so subtle cards, icons & badges pop!
+    const combined = Math.min(
+      255,
+      Math.max(globalScore, localScore) * 0.78 + edgeMap[i] * 0.34
+    );
     saliency[i] = Math.round(combined);
   }
 
-  // Adaptive Otsu thresholding modulated by sensitivity
   const otsu = computeOtsuThreshold(saliency);
-  const sensBias = sensitivity === 'detailed' ? -10 : sensitivity === 'coarse' ? 14 : 0;
-  const threshold = Math.max(20, Math.min(135, otsu + sensBias));
+  const sensBias = sensitivity === 'detailed' ? -12 : sensitivity === 'coarse' ? 14 : -2;
+  const threshold = Math.max(18, Math.min(128, otsu + sensBias));
 
-  const binaryRaw = new Uint8Array(w * h);
+  let workingBinary = new Uint8Array(w * h);
   let fgCount = 0;
   for (let i = 0; i < w * h; i++) {
     if (saliency[i] >= threshold) {
-      binaryRaw[i] = 1;
+      workingBinary[i] = 1;
       fgCount++;
     }
   }
 
-  // Fallback for busy scenic photos where border model misses a central subject:
-  // use center-weighted saliency contrast against outer ring mean!
   const fgRatio = fgCount / (w * h);
-  let workingBinary = binaryRaw;
-  if (fgRatio < 0.015 || fgRatio > 0.82) {
+  if (fgRatio < 0.01 || fgRatio > 0.84) {
     workingBinary = new Uint8Array(w * h);
     const centerScores = new Uint8Array(w * h);
     for (let y = 0; y < h; y++) {
       const ny = (y / h - 0.5) * 2;
       for (let x = 0; x < w; x++) {
         const nx = (x / w - 0.5) * 2;
-        const centerWeight = Math.max(0.25, 1.15 - Math.sqrt(nx * nx + ny * ny) * 0.65);
+        const centerWeight = Math.max(0.28, 1.15 - Math.sqrt(nx * nx + ny * ny) * 0.6);
         const idx = y * w + x;
-        centerScores[idx] = Math.min(255, Math.round((edgeMap[idx] * 0.6 + saliency[idx] * 0.6) * centerWeight));
+        centerScores[idx] = Math.min(
+          255,
+          Math.round((edgeMap[idx] * 0.55 + saliency[idx] * 0.65) * centerWeight)
+        );
       }
     }
-    const fallbackThresh = Math.max(24, computeOtsuThreshold(centerScores));
+    const fallbackThresh = Math.max(22, computeOtsuThreshold(centerScores));
     for (let i = 0; i < w * h; i++) {
       workingBinary[i] = centerScores[i] >= fallbackThresh ? 1 : 0;
     }
   }
 
-  // Morphological close (connect tight graphic strokes & text characters cleanly)
+  // Clean morphological close (radius 1 keeps distinct neighboring objects cleanly separated!)
   const closed = erodeBinary(dilateBinary(workingBinary, w, h, 1), w, h, 1);
 
-  // Step 3: Connected Components + Intelligent Grouping (Thai/EN text lines & objects)
   const rawComponents = extractConnectedComponents(closed, edgeMap, imgData, w, h);
-  const merged = mergeRelatedComponents(rawComponents, w, h, sensitivity);
+  const merged = mergeNestedObjectsOnly(rawComponents, w, h, sensitivity);
 
   const totalWorkPixels = w * h;
-  const minAreaRatio = sensitivity === 'detailed' ? 0.0025 : sensitivity === 'coarse' ? 0.012 : 0.0045;
-  const maxElements = sensitivity === 'detailed' ? 10 : sensitivity === 'coarse' ? 5 : 8;
+  const minAreaRatio =
+    sensitivity === 'detailed' ? 0.0022 : sensitivity === 'coarse' ? 0.01 : 0.004;
+  const maxElements = sensitivity === 'detailed' ? 12 : sensitivity === 'coarse' ? 5 : 9;
 
   const candidates = merged
     .filter((c) => {
@@ -601,36 +858,25 @@ export async function runLocalAutoDecompose(
       const bh = c.maxY - c.minY + 1;
       const boxAreaRatio = (bw * bh) / totalWorkPixels;
       const pixRatio = c.pixelCount / totalWorkPixels;
-      // Exclude noise and full-frame backgrounds
       return (
-        bw >= 8 &&
-        bh >= 8 &&
-        pixRatio >= minAreaRatio * 0.45 &&
+        bw >= 10 &&
+        bh >= 10 &&
+        pixRatio >= minAreaRatio * 0.4 &&
         boxAreaRatio >= minAreaRatio &&
-        boxAreaRatio <= 0.86
+        boxAreaRatio <= 0.85
       );
     })
-    .sort((a, b) => {
-      const scoreA = a.pixelCount + a.edgePixels * 1.4;
-      const scoreB = b.pixelCount + b.edgePixels * 1.4;
-      return scoreB - scoreA;
-    })
+    .sort((a, b) => b.pixelCount + b.edgePixels * 1.3 - (a.pixelCount + a.edgePixels * 1.3))
     .slice(0, maxElements);
 
   disposeCanvas(workCanvas);
 
-  // Step 4: Cut out each element with crisp transparent alpha mask & build unified inpaint mask
+  // -------------------------------------------------------------------------
+  // STAGE 3: Cut Out Transparent Objects & Reconstruct Clean Background
+  // -------------------------------------------------------------------------
   onProgress?.('inpaint');
   await nextFrame();
 
-  const fullCanvas = document.createElement('canvas');
-  fullCanvas.width = fullW;
-  fullCanvas.height = fullH;
-  const fullCtx = fullCanvas.getContext('2d', { willReadFrequently: true });
-  if (!fullCtx) throw new Error('Full 2D context unavailable');
-  fullCtx.drawImage(sourceImg, 0, 0, fullW, fullH);
-
-  // Unified full-res inpaint mask (painted via canvas for fast anti-aliased upscaling)
   const unifiedMaskCanvas = document.createElement('canvas');
   unifiedMaskCanvas.width = fullW;
   unifiedMaskCanvas.height = fullH;
@@ -648,18 +894,9 @@ export async function runLocalAutoDecompose(
   for (const comp of candidates) {
     const bwWork = comp.maxX - comp.minX + 1;
     const bhWork = comp.maxY - comp.minY + 1;
-    const aspect = bwWork / Math.max(1, bhWork);
-    const edgeDensity = comp.edgePixels / Math.max(1, comp.pixelCount);
     const fillRatio = comp.pixelCount / Math.max(1, bwWork * bhWork);
+    const isPanelLike = fillRatio > 0.74 && (bwWork * bhWork) / totalWorkPixels > 0.04;
 
-    // Heuristic classification: wide, moderately high-edge, thin-height strips are text blocks
-    const isTextLike =
-      aspect >= 2.1 &&
-      bhWork <= h * 0.22 &&
-      edgeDensity >= 0.24 &&
-      fillRatio <= 0.72;
-
-    // Build local alpha mask in analysis resolution
     const rawLocal = new Uint8Array(bwWork * bhWork);
     for (let k = 0; k < comp.pixels.length; k++) {
       const idx = comp.pixels[k];
@@ -672,18 +909,8 @@ export async function runLocalAutoDecompose(
       }
     }
 
-    // For objects/cards/badges, fill interior holes so white highlights stay solid;
-    // for text blocks, slightly dilate strokes so Thai vowels & serifs stay crisp!
-    const refinedLocal = isTextLike
-      ? dilateBinary(
-          rawLocal.map((v) => (v > 0 ? 1 : 0)),
-          bwWork,
-          bhWork,
-          1
-        ).map((v) => (v > 0 ? 255 : 0))
-      : fillInteriorHoles(rawLocal, bwWork, bhWork);
+    const refinedLocal = fillInteriorHoles(rawLocal, bwWork, bhWork);
 
-    // Compute full-res bounding box with small comfortable margin
     const padFull = Math.max(4, Math.round(Math.max(scaleX, scaleY) * 1.5));
     const fx0 = Math.max(0, Math.floor(comp.minX * scaleX) - padFull);
     const fy0 = Math.max(0, Math.floor(comp.minY * scaleY) - padFull);
@@ -692,7 +919,6 @@ export async function runLocalAutoDecompose(
     const fw = Math.max(8, fx1 - fx0 + 1);
     const fh = Math.max(8, fy1 - fy0 + 1);
 
-    // Small mask canvas -> smoothly upscaled & softly feathered full-res alpha mask
     const smallMaskCanvas = document.createElement('canvas');
     smallMaskCanvas.width = bwWork;
     smallMaskCanvas.height = bhWork;
@@ -718,7 +944,7 @@ export async function runLocalAutoDecompose(
     if (fmCtx) {
       fmCtx.imageSmoothingEnabled = true;
       fmCtx.imageSmoothingQuality = 'high';
-      fmCtx.filter = isTextLike ? 'blur(0.6px)' : 'blur(1.4px)';
+      fmCtx.filter = 'blur(1.4px)';
       fmCtx.drawImage(
         smallMaskCanvas,
         0,
@@ -733,7 +959,6 @@ export async function runLocalAutoDecompose(
       fmCtx.filter = 'none';
     }
 
-    // Paint dilated silhouette into unified background inpaint mask (to prevent halo edges)
     if (umCtx) {
       umCtx.save();
       umCtx.filter = 'blur(3px)';
@@ -746,13 +971,13 @@ export async function runLocalAutoDecompose(
       if (fy1 > inpaintMaxY) inpaintMaxY = fy1;
     }
 
-    // Cut out transparent PNG element
+    // Cut out from textCleanedCanvas so text sitting over pills/cards is already cleanly removed!
     const cutoutCanvas = document.createElement('canvas');
     cutoutCanvas.width = fw;
     cutoutCanvas.height = fh;
     const cCtx = cutoutCanvas.getContext('2d');
     if (cCtx) {
-      cCtx.drawImage(fullCanvas, fx0, fy0, fw, fh, 0, 0, fw, fh);
+      cCtx.drawImage(textCleanedCanvas, fx0, fy0, fw, fh, 0, 0, fw, fh);
       cCtx.globalCompositeOperation = 'destination-in';
       cCtx.drawImage(fullMaskCanvas, 0, 0);
       cCtx.globalCompositeOperation = 'source-over';
@@ -766,7 +991,7 @@ export async function runLocalAutoDecompose(
     );
 
     elements.push({
-      kind: isTextLike ? 'text-block' : 'object',
+      kind: isPanelLike ? 'panel' : 'object',
       blob,
       bounds: { x: fx0, y: fy0, width: fw, height: fh },
       dominantColor,
@@ -778,81 +1003,34 @@ export async function runLocalAutoDecompose(
     disposeCanvas(cutoutCanvas);
   }
 
-  // Step 5: Reconstruct clean background via fast multi-resolution directional edge-sampled inpainting
-  // Runs diffusion at <=720px (<60ms even on mobile!) and blends ONLY masked holes onto full-res pixels!
   onProgress?.('assemble');
   await nextFrame();
 
-  if (umCtx && elements.length > 0 && inpaintMaxX > inpaintMinX && inpaintMaxY > inpaintMinY) {
-    const maxInpaintEdge = 720;
-    const ipScale = Math.min(1, maxInpaintEdge / Math.max(fullW, fullH, 1));
-    const ipW = Math.max(32, Math.round(fullW * ipScale));
-    const ipH = Math.max(32, Math.round(fullH * ipScale));
-
-    const ipCanvas = document.createElement('canvas');
-    ipCanvas.width = ipW;
-    ipCanvas.height = ipH;
-    const ipCtx = ipCanvas.getContext('2d', { willReadFrequently: true });
-
-    const ipMaskCanvas = document.createElement('canvas');
-    ipMaskCanvas.width = ipW;
-    ipMaskCanvas.height = ipH;
-    const ipMaskCtx = ipMaskCanvas.getContext('2d', { willReadFrequently: true });
-
-    if (ipCtx && ipMaskCtx) {
-      ipCtx.imageSmoothingEnabled = true;
-      ipCtx.imageSmoothingQuality = 'high';
-      ipCtx.drawImage(fullCanvas, 0, 0, ipW, ipH);
-
-      ipMaskCtx.drawImage(unifiedMaskCanvas, 0, 0, ipW, ipH);
-      const umData = ipMaskCtx.getImageData(0, 0, ipW, ipH).data;
-      const inpaintMask = new Uint8Array(ipW * ipH);
-      for (let i = 0; i < ipW * ipH; i++) {
-        inpaintMask[i] = umData[i * 4 + 3] > 18 ? 255 : 0;
-      }
-
-      applyEdgeSampledPatch(ipCtx, ipW, ipH, inpaintMask, {
-        x: Math.floor(inpaintMinX * ipScale),
-        y: Math.floor(inpaintMinY * ipScale),
-        w: Math.ceil((inpaintMaxX - inpaintMinX + 1) * ipScale),
-        h: Math.ceil((inpaintMaxY - inpaintMinY + 1) * ipScale),
-      });
-
-      // Blend only the inpainted patches seamlessly onto the pristine full-res background
-      const patchOverlay = document.createElement('canvas');
-      patchOverlay.width = fullW;
-      patchOverlay.height = fullH;
-      const poCtx = patchOverlay.getContext('2d');
-      if (poCtx) {
-        poCtx.imageSmoothingEnabled = true;
-        poCtx.imageSmoothingQuality = 'high';
-        poCtx.drawImage(ipCanvas, 0, 0, fullW, fullH);
-        poCtx.globalCompositeOperation = 'destination-in';
-        poCtx.drawImage(unifiedMaskCanvas, 0, 0, fullW, fullH);
-        poCtx.globalCompositeOperation = 'source-over';
-        fullCtx.drawImage(patchOverlay, 0, 0, fullW, fullH);
-      }
-      disposeCanvas(patchOverlay);
-    }
-
-    disposeCanvas(ipCanvas);
-    disposeCanvas(ipMaskCanvas);
+  // Erase lifted objects from textCleanedCanvas to yield a pristine reconstructed background!
+  if (elements.length > 0 && inpaintMaxX > inpaintMinX && inpaintMaxY > inpaintMinY) {
+    fastMultiResInpaintOnCanvas(textCleanedCanvas, unifiedMaskCanvas, {
+      minX: inpaintMinX,
+      minY: inpaintMinY,
+      maxX: inpaintMaxX,
+      maxY: inpaintMaxY,
+    });
   }
 
-  const cleanBackgroundBlob = await canvasToBlob(fullCanvas, 'image/png', 0.96);
+  const cleanBackgroundBlob = await canvasToBlob(textCleanedCanvas, 'image/png', 0.96);
 
   disposeCanvas(unifiedMaskCanvas);
-  disposeCanvas(fullCanvas);
+  disposeCanvas(textCleanedCanvas);
 
-  // Order layers intuitively: larger visual objects at bottom, smaller graphics & text blocks on top
+  // Place solid panels/cards below smaller foreground objects
   elements.sort((a, b) => {
-    if (a.kind !== b.kind) return a.kind === 'object' ? -1 : 1;
+    if (a.kind !== b.kind) return a.kind === 'panel' ? -1 : 1;
     return b.areaRatio - a.areaRatio;
   });
 
   return {
     cleanBackgroundBlob,
     elements,
+    textBlocks,
     cornerColors,
   };
 }
